@@ -34,6 +34,16 @@ interface DocumentRepository {
     suspend fun reindexPages(docId: Long)
     /** 备份恢复：按原始时间戳/收藏状态创建文档 */
     suspend fun createImported(name: String, createdAt: Long, updatedAt: Long, isFavorite: Boolean): Long
+    /** 备份恢复：在单一事务中插入文档及其全部页面，不覆盖原始 updatedAt 时间戳 */
+    suspend fun restoreDocumentWithPages(
+        name: String,
+        createdAt: Long,
+        updatedAt: Long,
+        isFavorite: Boolean,
+        pages: List<Page>
+    ): Long
+    /** 备份恢复：批量原子写入某文档的页面，保留文档原始 updatedAt 不被覆盖 */
+    suspend fun insertImportedPages(pages: List<Page>)
     /** 备份用：完整加载所有未删除文档（含页面） */
     suspend fun getAllForBackup(): List<Document>
     suspend fun updatePageOcr(

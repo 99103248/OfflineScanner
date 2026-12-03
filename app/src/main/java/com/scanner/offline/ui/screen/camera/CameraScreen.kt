@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.PointF
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -15,6 +16,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
@@ -91,7 +94,9 @@ import com.scanner.offline.engine.image.EdgeDetector
 import com.scanner.offline.engine.image.NormPoint
 import com.scanner.offline.engine.image.QuadStabilityTracker
 import com.scanner.offline.util.UriUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -129,11 +134,15 @@ fun CameraScreen(
     LaunchedEffect(Unit) { if (!cameraPermission.status.isGranted) cameraPermission.launchPermissionRequest() }
 
     val pickImage = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        uri?.let {
-            val path = UriUtils.copyUriToCache(context, it) ?: it.toString()
-            onCaptured(path)
+        uri?.let { picked ->
+            scope.launch {
+                val path = withContext(Dispatchers.IO) {
+                    UriUtils.copyUriToCache(context, picked) ?: picked.toString()
+                }
+                onCaptured(path)
+            }
         }
     }
 
@@ -399,7 +408,9 @@ fun CameraScreen(
                                         .clickable {
                                             val removed = burstUris[idx]
                                             burstUris = burstUris.toMutableList().also { it.removeAt(idx) }
-                                            runCatching { Uri.parse(removed).path?.let { File(it).delete() } }
+                                            scope.launch(Dispatchers.IO) {
+                                                runCatching { Uri.parse(removed).path?.let { File(it).delete() } }
+                                            }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -422,7 +433,9 @@ fun CameraScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { pickImage.launch("image/*") }) {
+                    IconButton(onClick = {
+                        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }) {
                         Icon(
                             imageVector = Icons.Outlined.Image,
                             contentDescription = null,
@@ -534,7 +547,16 @@ private fun bindCamera(
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build()
         var lastAnalyzedAt = 0L
+        val analysisResolution = ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    android.util.Size(640, 480),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+            )
+            .build()
         val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(analysisResolution)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
             .apply {

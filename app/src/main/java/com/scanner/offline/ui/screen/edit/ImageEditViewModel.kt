@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scanner.offline.data.storage.ExportResult
+import com.scanner.offline.data.storage.StorageManager
 import com.scanner.offline.domain.model.CropAspect
 import com.scanner.offline.domain.model.ExportFormat
 import com.scanner.offline.domain.model.WatermarkPosition
@@ -19,11 +20,14 @@ import com.scanner.offline.util.Time
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -42,11 +46,16 @@ class ImageEditViewModel @Inject constructor(
     private val transform: ImageTransform,
     private val edgeDetector: EdgeDetector,
     private val saveEdited: SaveEditedImageUseCase,
-    private val updatePage: UpdatePageImageUseCase
+    private val updatePage: UpdatePageImageUseCase,
+    private val storage: StorageManager
 ) : ViewModel() {
 
     private var original: Bitmap? = null
     private var pageId: Long? = null
+    private val mutateMutex = Mutex()
+    private val ownedBitmaps = mutableSetOf<Bitmap>()
+    private val undoStack = ArrayDeque<File>()
+    private val redoStack = ArrayDeque<File>()
 
     private val _state = MutableStateFlow(ImageEditUiState())
     val state: StateFlow<ImageEditUiState> = _state.asStateFlow()
@@ -73,9 +82,14 @@ class ImageEditViewModel @Inject constructor(
                 _state.update { it.copy(loading = false, error = "无法读取图片") }
                 return@launch
             }
+            val prevOriginal = original
+            val prevWorking = _state.value.working
+            withContext(Dispatchers.IO) { clearHistoryFiles() }
             original = bmp
+            ownedBitmaps += bmp
             val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
             val workingBmp = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: bmp
+            ownedBitmaps += workingBmp
             val corners = withContext(Dispatchers.Default) { edgeDetector.detect(workingBmp) }
             _state.update {
                 it.copy(
@@ -87,19 +101,30 @@ class ImageEditViewModel @Inject constructor(
                     perspectiveCorners = corners,
                     freeformPoints = emptyList(),
                     dirty = false,
+                    canUndo = false,
+                    canRedo = false,
                     lastResult = null,
                     strokes = emptyList()
                 )
             }
+            if (prevWorking != null) scheduleRecycleIfUnused(prevWorking)
+            if (prevOriginal != null) scheduleRecycleIfUnused(prevOriginal)
         }
     }
 
     fun setCropStyle(style: CropStyle) {
         val cur = _state.value
         if (style == CropStyle.PERSPECTIVE && cur.perspectiveCorners.size != 4) {
+            _state.update { it.copy(cropStyle = style) }
             val bmp = cur.working
-            val corners = if (bmp != null) edgeDetector.detect(bmp) else defaultCorners()
-            _state.update { it.copy(cropStyle = style, perspectiveCorners = corners) }
+            if (bmp != null) {
+                viewModelScope.launch {
+                    val corners = withContext(Dispatchers.Default) { edgeDetector.detect(bmp) }
+                    _state.update { it.copy(perspectiveCorners = corners) }
+                }
+            } else {
+                _state.update { it.copy(perspectiveCorners = defaultCorners()) }
+            }
         } else {
             _state.update { it.copy(cropStyle = style) }
         }
@@ -219,41 +244,48 @@ class ImageEditViewModel @Inject constructor(
     }
 
     fun applyCrop() {
-        val cur = _state.value
-        val src = cur.working ?: return
         viewModelScope.launch {
-            val cropped = withContext(Dispatchers.Default) {
-                when (cur.cropStyle) {
-                    CropStyle.RECTANGLE -> {
-                        if (cur.cropRect.isFull) src else transform.crop(src, cur.cropRect)
-                    }
-                    CropStyle.PERSPECTIVE -> {
-                        if (cur.perspectiveCorners.size == 4) {
-                            transform.perspectiveCrop(src, cur.perspectiveCorners)
-                        } else src
-                    }
-                    CropStyle.FREEFORM -> {
-                        if (cur.freeformPoints.size >= 3) {
-                            val transparent = cur.format == ExportFormat.PNG
-                            transform.freeformCrop(src, cur.freeformPoints, transparent)
-                        } else src
+            mutateMutex.withLock {
+                val cur = _state.value
+                val src = cur.working ?: return@withLock
+                val cropped = withContext(Dispatchers.Default) {
+                    when (cur.cropStyle) {
+                        CropStyle.RECTANGLE -> {
+                            if (cur.cropRect.isFull) src else transform.crop(src, cur.cropRect)
+                        }
+                        CropStyle.PERSPECTIVE -> {
+                            if (cur.perspectiveCorners.size == 4) {
+                                transform.perspectiveCrop(src, cur.perspectiveCorners)
+                            } else src
+                        }
+                        CropStyle.FREEFORM -> {
+                            if (cur.freeformPoints.size >= 3) {
+                                val transparent = cur.format == ExportFormat.PNG
+                                transform.freeformCrop(src, cur.freeformPoints, transparent)
+                            } else src
+                        }
                     }
                 }
-            }
-            if (cropped === src) return@launch
-            val aspect = cropped.width.toFloat() / cropped.height.coerceAtLeast(1)
-            val newCorners = withContext(Dispatchers.Default) { edgeDetector.detect(cropped) }
-            _state.update {
-                it.copy(
-                    working = cropped,
-                    imageAspect = aspect,
-                    cropRect = NormalizedCropRect.full(),
-                    perspectiveCorners = newCorners,
-                    freeformPoints = emptyList(),
-                    redactRects = emptyList(),
-                    strokes = emptyList(),
-                    dirty = true
-                )
+                if (cropped === src) return@withLock
+                withContext(Dispatchers.IO) { pushUndoSnapshot(src) }
+                ownedBitmaps += cropped
+                val aspect = cropped.width.toFloat() / cropped.height.coerceAtLeast(1)
+                val newCorners = withContext(Dispatchers.Default) { edgeDetector.detect(cropped) }
+                _state.update {
+                    it.copy(
+                        working = cropped,
+                        imageAspect = aspect,
+                        cropRect = NormalizedCropRect.full(),
+                        perspectiveCorners = newCorners,
+                        freeformPoints = emptyList(),
+                        redactRects = emptyList(),
+                        strokes = emptyList(),
+                        dirty = true,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty()
+                    )
+                }
+                scheduleRecycleIfUnused(src)
             }
         }
     }
@@ -387,29 +419,105 @@ class ImageEditViewModel @Inject constructor(
         _state.update { it.copy(redactRects = emptyList()) }
     }
 
+    fun undo() {
+        viewModelScope.launch {
+            mutateMutex.withLock {
+                val curBmp = _state.value.working ?: return@withLock
+                val snapFile = undoStack.removeLastOrNull() ?: return@withLock
+                val restored = withContext(Dispatchers.IO) {
+                    val bmp = android.graphics.BitmapFactory.decodeFile(snapFile.absolutePath)
+                    runCatching { snapFile.delete() }
+                    if (bmp != null) {
+                        saveSnapshotFile(curBmp)?.let { redoStack.addLast(it) }
+                    }
+                    bmp
+                } ?: return@withLock
+                ownedBitmaps += restored
+                val aspect = restored.width.toFloat() / restored.height.coerceAtLeast(1)
+                val corners = withContext(Dispatchers.Default) { edgeDetector.detect(restored) }
+                _state.update {
+                    it.copy(
+                        working = restored,
+                        imageAspect = aspect,
+                        cropRect = NormalizedCropRect.full(),
+                        perspectiveCorners = corners,
+                        freeformPoints = emptyList(),
+                        redactRects = emptyList(),
+                        strokes = emptyList(),
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty()
+                    )
+                }
+                if (restored !== curBmp) scheduleRecycleIfUnused(curBmp)
+            }
+        }
+    }
+
+    fun redo() {
+        viewModelScope.launch {
+            mutateMutex.withLock {
+                val curBmp = _state.value.working ?: return@withLock
+                val snapFile = redoStack.removeLastOrNull() ?: return@withLock
+                val restored = withContext(Dispatchers.IO) {
+                    val bmp = android.graphics.BitmapFactory.decodeFile(snapFile.absolutePath)
+                    runCatching { snapFile.delete() }
+                    if (bmp != null) {
+                        saveSnapshotFile(curBmp)?.let { undoStack.addLast(it) }
+                    }
+                    bmp
+                } ?: return@withLock
+                ownedBitmaps += restored
+                val aspect = restored.width.toFloat() / restored.height.coerceAtLeast(1)
+                val corners = withContext(Dispatchers.Default) { edgeDetector.detect(restored) }
+                _state.update {
+                    it.copy(
+                        working = restored,
+                        imageAspect = aspect,
+                        cropRect = NormalizedCropRect.full(),
+                        perspectiveCorners = corners,
+                        freeformPoints = emptyList(),
+                        redactRects = emptyList(),
+                        strokes = emptyList(),
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty()
+                    )
+                }
+                if (restored !== curBmp) scheduleRecycleIfUnused(curBmp)
+            }
+        }
+    }
+
     fun reset() {
         val src = original ?: return
-        val aspect = src.width.toFloat() / src.height.coerceAtLeast(1)
-        val workingBmp = runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: src
         viewModelScope.launch {
-            val corners = withContext(Dispatchers.Default) { edgeDetector.detect(workingBmp) }
-            _state.update {
-                it.copy(
-                    working = workingBmp,
-                    imageAspect = aspect,
-                    cropRect = NormalizedCropRect.inset(),
-                    cropStyle = CropStyle.RECTANGLE,
-                    perspectiveCorners = corners,
-                    freeformPoints = emptyList(),
-                    dirty = false,
-                    lastResult = null,
-                    error = null,
-                    strokes = emptyList(),
-                    redactRects = emptyList(),
-                    freeAngle = 0f,
-                    brightness = 0f,
-                    contrast = 1f
-                )
+            mutateMutex.withLock {
+                val prevWorking = _state.value.working
+                withContext(Dispatchers.IO) { clearHistoryFiles() }
+                val aspect = src.width.toFloat() / src.height.coerceAtLeast(1)
+                val workingBmp = runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: src
+                ownedBitmaps += workingBmp
+                val corners = withContext(Dispatchers.Default) { edgeDetector.detect(workingBmp) }
+                _state.update {
+                    it.copy(
+                        working = workingBmp,
+                        imageAspect = aspect,
+                        cropRect = NormalizedCropRect.inset(),
+                        cropStyle = CropStyle.RECTANGLE,
+                        perspectiveCorners = corners,
+                        freeformPoints = emptyList(),
+                        dirty = false,
+                        canUndo = false,
+                        canRedo = false,
+                        lastResult = null,
+                        error = null,
+                        strokes = emptyList(),
+                        redactRects = emptyList(),
+                        freeAngle = 0f,
+                        brightness = 0f,
+                        contrast = 1f
+                    )
+                }
+                if (prevWorking != null) scheduleRecycleIfUnused(prevWorking)
             }
         }
     }
@@ -464,6 +572,7 @@ class ImageEditViewModel @Inject constructor(
                     }
                 }
             }.onSuccess { result ->
+                ownedBitmaps += bmp
                 val corners = withContext(Dispatchers.Default) { edgeDetector.detect(bmp) }
                 _state.update {
                     it.copy(
@@ -482,6 +591,7 @@ class ImageEditViewModel @Inject constructor(
                         contrast = 1f
                     )
                 }
+                if (bmp !== startBmp) scheduleRecycleIfUnused(startBmp)
             }.onFailure { e ->
                 if (bmp !== startBmp && !bmp.isRecycled) bmp.recycle()
                 _state.update { it.copy(saving = false, error = e.message ?: "保存失败") }
@@ -504,21 +614,89 @@ class ImageEditViewModel @Inject constructor(
     }
 
     private fun mutate(block: (Bitmap) -> Bitmap) {
-        val src = _state.value.working ?: return
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) { block(src) }
-            val aspect = out.width.toFloat() / out.height.coerceAtLeast(1)
-            _state.update {
-                it.copy(
-                    working = out,
-                    dirty = true,
-                    imageAspect = aspect,
-                    // 图像几何变化后，旧的打码框/批注坐标已失效，清空避免误用
-                    redactRects = emptyList(),
-                    strokes = emptyList()
-                )
+            mutateMutex.withLock {
+                val src = _state.value.working ?: return@withLock
+                val out = withContext(Dispatchers.Default) { block(src) }
+                if (out === src) return@withLock
+                withContext(Dispatchers.IO) { pushUndoSnapshot(src) }
+                ownedBitmaps += out
+                val aspect = out.width.toFloat() / out.height.coerceAtLeast(1)
+                _state.update {
+                    it.copy(
+                        working = out,
+                        dirty = true,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        imageAspect = aspect,
+                        // 图像几何变化后，旧的打码框/批注坐标已失效，清空避免误用
+                        redactRects = emptyList(),
+                        strokes = emptyList()
+                    )
+                }
+                scheduleRecycleIfUnused(src)
             }
         }
+    }
+
+    private fun pushUndoSnapshot(bitmap: Bitmap) {
+        saveSnapshotFile(bitmap)?.let { snap ->
+            undoStack.addLast(snap)
+            while (undoStack.size > MAX_HISTORY) {
+                runCatching { undoStack.removeFirst().delete() }
+            }
+        }
+        while (redoStack.isNotEmpty()) {
+            runCatching { redoStack.removeFirst().delete() }
+        }
+    }
+
+    private fun saveSnapshotFile(bitmap: Bitmap): File? = runCatching {
+        val file = storage.newCacheImage("edit_snap")
+        val target = if (bitmap.hasAlpha()) {
+            File(file.parentFile, file.nameWithoutExtension + ".png")
+        } else {
+            file
+        }
+        java.io.FileOutputStream(target).use { os ->
+            if (bitmap.hasAlpha()) {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
+            } else {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 96, os)
+            }
+        }
+        target
+    }.getOrNull()
+
+    private fun clearHistoryFiles() {
+        while (undoStack.isNotEmpty()) {
+            runCatching { undoStack.removeFirst().delete() }
+        }
+        while (redoStack.isNotEmpty()) {
+            runCatching { redoStack.removeFirst().delete() }
+        }
+    }
+
+    private fun scheduleRecycleIfUnused(candidate: Bitmap) {
+        viewModelScope.launch {
+            delay(200)
+            if (candidate !== original && candidate !== _state.value.working && !candidate.isRecycled) {
+                ownedBitmaps.remove(candidate)
+                candidate.recycle()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        clearHistoryFiles()
+        ownedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        ownedBitmaps.clear()
+        original = null
+        super.onCleared()
+    }
+
+    private companion object {
+        const val MAX_HISTORY = 8
     }
 
     private fun decode(imageUri: String): Bitmap? {
@@ -556,6 +734,8 @@ data class ImageEditUiState(
     val redactRects: List<NormalizedCropRect> = emptyList(),
     val redactStyle: RedactStyle = RedactStyle.BLACK,
     val dirty: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val isPageEdit: Boolean = false,
     val pageSavedMessage: String? = null,
     val lastResult: ExportResult? = null,

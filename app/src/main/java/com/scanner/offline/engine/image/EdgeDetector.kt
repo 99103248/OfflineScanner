@@ -53,84 +53,98 @@ class EdgeDetector {
         val scaledH = (h * scale).toInt().coerceAtLeast(2)
 
         val src = Mat()
-        Utils.bitmapToMat(bitmap, src)
-
         val resized = Mat()
-        Imgproc.resize(src, resized, Size(scaledW.toDouble(), scaledH.toDouble()))
-
-        // 灰度通道
         val gray = Mat()
-        Imgproc.cvtColor(resized, gray, Imgproc.COLOR_RGBA2GRAY)
-        Imgproc.GaussianBlur(gray, gray, Size(5.0, 5.0), 0.0)
-
-        // HSV 饱和度通道（针对浅色木桌/暖光下白纸对比度不足的场景）
-        val rgb = Mat()
-        val hsv = Mat()
+        var rgb: Mat? = null
+        var hsv: Mat? = null
         val hsvChannels = ArrayList<Mat>(3)
-        Imgproc.cvtColor(resized, rgb, Imgproc.COLOR_RGBA2RGB)
-        Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
-        Core.split(hsv, hsvChannels)
-        val sat = hsvChannels[1]
-        Imgproc.GaussianBlur(sat, sat, Size(5.0, 5.0), 0.0)
-
-        val totalArea = (scaledW * scaledH).toDouble()
-        val minArea = totalArea * 0.08 // 支持证件、小票、名片（至少占画面 8%）
-        val maxArea = totalArea * 0.98
-
-        val candidates = listOf(
-            Triple(gray, 50.0, 150.0),
-            Triple(gray, 25.0, 80.0),
-            Triple(sat, 35.0, 110.0)
-        )
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
 
         var bestQuad: List<Point>? = null
         var bestArea = 0.0
-        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
+        try {
+            Utils.bitmapToMat(bitmap, src)
+            Imgproc.resize(src, resized, Size(scaledW.toDouble(), scaledH.toDouble()))
+            // src 不再需要，提前释放原分辨率 Native 内存
+            src.release()
 
-        for ((channel, low, high) in candidates) {
-            val edges = Mat()
-            val hierarchy = Mat()
-            val contours = mutableListOf<MatOfPoint>()
-            try {
-                Imgproc.Canny(channel, edges, low, high)
-                Imgproc.morphologyEx(edges, edges, Imgproc.MORPH_CLOSE, kernel)
-                Imgproc.findContours(
-                    edges,
-                    contours,
-                    hierarchy,
-                    Imgproc.RETR_LIST,
-                    Imgproc.CHAIN_APPROX_SIMPLE
-                )
-                for (contour in contours) {
-                    val area = Imgproc.contourArea(contour)
-                    if (area < minArea || area > maxArea) continue
-                    val curve = MatOfPoint2f(*contour.toArray())
-                    val peri = Imgproc.arcLength(curve, true)
-                    val approx = MatOfPoint2f()
-                    Imgproc.approxPolyDP(curve, approx, 0.02 * peri, true)
-                    val pts = approx.toList()
-                    curve.release()
-                    approx.release()
-                    if (pts.size == 4 && area > bestArea) {
-                        val convexCheck = MatOfPoint(*pts.toTypedArray())
-                        val isConvex = Imgproc.isContourConvex(convexCheck)
-                        convexCheck.release()
-                        if (isConvex) {
-                            bestQuad = pts
-                            bestArea = area
+            // 灰度通道
+            Imgproc.cvtColor(resized, gray, Imgproc.COLOR_RGBA2GRAY)
+            Imgproc.GaussianBlur(gray, gray, Size(5.0, 5.0), 0.0)
+
+            val totalArea = (scaledW * scaledH).toDouble()
+            val minArea = totalArea * 0.08 // 支持证件、小票、名片（至少占画面 8%）
+            val maxArea = totalArea * 0.98
+
+            fun tryChannel(channel: Mat, low: Double, high: Double) {
+                val edges = Mat()
+                val hierarchy = Mat()
+                val contours = mutableListOf<MatOfPoint>()
+                try {
+                    Imgproc.Canny(channel, edges, low, high)
+                    Imgproc.morphologyEx(edges, edges, Imgproc.MORPH_CLOSE, kernel)
+                    Imgproc.findContours(
+                        edges,
+                        contours,
+                        hierarchy,
+                        Imgproc.RETR_LIST,
+                        Imgproc.CHAIN_APPROX_SIMPLE
+                    )
+                    for (contour in contours) {
+                        val area = Imgproc.contourArea(contour)
+                        if (area < minArea || area > maxArea) continue
+                        val curve = MatOfPoint2f(*contour.toArray())
+                        val approx = MatOfPoint2f()
+                        try {
+                            val peri = Imgproc.arcLength(curve, true)
+                            Imgproc.approxPolyDP(curve, approx, 0.02 * peri, true)
+                            val pts = approx.toList()
+                            if (pts.size == 4 && area > bestArea) {
+                                val convexCheck = MatOfPoint(*pts.toTypedArray())
+                                val isConvex = try {
+                                    Imgproc.isContourConvex(convexCheck)
+                                } finally {
+                                    convexCheck.release()
+                                }
+                                if (isConvex) {
+                                    bestQuad = pts
+                                    bestArea = area
+                                }
+                            }
+                        } finally {
+                            curve.release()
+                            approx.release()
                         }
                     }
+                } finally {
+                    contours.forEach { it.release() }
+                    release(edges, hierarchy)
                 }
-            } finally {
-                contours.forEach { it.release() }
-                release(edges, hierarchy)
             }
-            // 若在当前通道已找到占画面 25% 以上的理想大轮廓，无需继续尝试后续通道
-            if (bestArea >= totalArea * 0.25) break
-        }
 
-        hsvChannels.forEach { it.release() }
-        release(src, resized, gray, rgb, hsv, kernel)
+            // 第 1、2 路：灰度标准阈值与低对比度阈值；命中 25%+ 大轮廓直接早退，跳过 HSV 开销
+            tryChannel(gray, 50.0, 150.0)
+            if (bestArea < totalArea * 0.25) {
+                tryChannel(gray, 25.0, 80.0)
+            }
+
+            // 第 3 路（按需懒计算）：仅前两路未找到理想大轮廓时才转 HSV 取饱和度通道
+            if (bestArea < totalArea * 0.25) {
+                rgb = Mat()
+                hsv = Mat()
+                Imgproc.cvtColor(resized, rgb, Imgproc.COLOR_RGBA2RGB)
+                Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+                Core.split(hsv, hsvChannels)
+                val sat = hsvChannels[1]
+                Imgproc.GaussianBlur(sat, sat, Size(5.0, 5.0), 0.0)
+                tryChannel(sat, 35.0, 110.0)
+            }
+        } finally {
+            hsvChannels.forEach { it.release() }
+            rgb?.release()
+            hsv?.release()
+            release(src, resized, gray, kernel)
+        }
 
         val quad = bestQuad ?: return null
 

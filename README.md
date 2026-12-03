@@ -7,10 +7,10 @@
 [![Latest Release](https://img.shields.io/github/v/release/99103248/OfflineScanner?label=APK&color=brightgreen)](https://github.com/99103248/OfflineScanner/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-10%2B-green.svg)](#)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-purple.svg)](https://kotlinlang.org/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-orange.svg)](https://developer.android.com/jetpack/compose)
 
-> **想直接安装？** 到 [Releases](https://github.com/99103248/OfflineScanner/releases/latest) 页面下载 `offscan-vX.Y.Z-release.apk`（已签名，约 70 MB）。
+> **想直接安装？** 到 [Releases](https://github.com/99103248/OfflineScanner/releases/latest) 页面下载 `offscan-vX.Y.Z-release.apk`（已签名，约 46 MB）。
 >
 > **想跑源码？** 第一次运行项目前，请先看 [SETUP.md](./SETUP.md) 完成开发环境搭建。
 
@@ -74,20 +74,20 @@
 
 | 维度 | 选择 |
 |---|---|
-| 平台 | Android 10+ (minSdk 29, targetSdk 34) |
+| 平台 | Android 10+ (minSdk 29, targetSdk 35) |
 | 语言 / UI | Kotlin + Jetpack Compose + Material 3 |
 | 架构 | MVVM + Clean Architecture（data / domain / ui 三层） |
 | 依赖注入 | Hilt |
 | 本地数据库 | Room |
 | 拍照 | CameraX |
-| 边缘检测 / 透视矫正 / 去阴影 | OpenCV 4.10（Maven Central 官方包） |
+| 边缘检测 / 透视矫正 / 去阴影 | OpenCV 4.13（Maven Central 官方包） |
 | 中文 OCR | RapidOCR PP-OCRv4（模型已打包，无需联网下载） |
 | 英文 OCR | Google ML Kit Text Recognition |
 | PDF | Android 原生 `PdfDocument` |
 | Word / Excel | 自实现轻量 OOXML Writer（无需 Apache POI） |
 | 自定义导出位置 | Android Storage Access Framework |
 
-**APK 体积预估**：debug 包 ~130MB，release 包（开启 R8 压缩）~70MB。
+**APK 体积预估**：debug 包 ~130MB，release 包（开启 R8 压缩与 `.so` 压缩）~46MB。
 
 ---
 

@@ -28,32 +28,35 @@ class ConvertFileToImagesUseCase @Inject constructor(
         }
         val file = File(sourcePath)
         val layout = if (inputType == InputDocumentType.PDF) pdfLayout else PdfImageLayout.SEPARATE_PAGES
-        val bitmaps = converter.convertToBitmaps(file, inputType, layout)
-        try {
-            bitmaps.mapIndexed { index, bmp ->
-                val name = when {
-                    bitmaps.size == 1 && layout == PdfImageLayout.LONG_IMAGE -> "${baseName}_long"
-                    bitmaps.size == 1 -> baseName
-                    else -> "${baseName}_p${index + 1}"
-                }
-                val sink = storage.createExportSink(
-                    name = name,
-                    extension = format.extension,
-                    mimeType = format.mimeType
-                )
-                sink.openOutputStream().use { os ->
-                    converter.writeBitmap(bmp, format, os, quality.coerceIn(40, 100))
-                }
-                ExportResult(
-                    displayName = sink.displayName,
-                    humanLocation = sink.humanLocation,
-                    shareUri = sink.shareUri,
-                    outputFile = sink.outputFile,
-                    mimeType = format.mimeType
-                )
+        val clampedQuality = quality.coerceIn(40, 100)
+        val results = mutableListOf<ExportResult>()
+        converter.convertStreaming(file, inputType, layout) { index, total, bmp ->
+            val name = when {
+                total == 1 && layout == PdfImageLayout.LONG_IMAGE -> "${baseName}_long"
+                total == 1 -> baseName
+                else -> "${baseName}_p${index + 1}"
             }
-        } finally {
-            bitmaps.forEach { it.recycle() }
+            val sink = storage.createExportSink(
+                name = name,
+                extension = format.extension,
+                mimeType = format.mimeType
+            )
+            try {
+                sink.openOutputStream().use { os ->
+                    converter.writeBitmap(bmp, format, os, clampedQuality)
+                }
+            } catch (t: Throwable) {
+                sink.deleteQuietly()
+                throw t
+            }
+            results += ExportResult(
+                displayName = sink.displayName,
+                humanLocation = sink.humanLocation,
+                shareUri = sink.shareUri,
+                outputFile = sink.outputFile,
+                mimeType = format.mimeType
+            )
         }
+        results
     }
 }

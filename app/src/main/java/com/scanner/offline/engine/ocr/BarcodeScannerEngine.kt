@@ -1,14 +1,13 @@
 package com.scanner.offline.engine.ocr
 
 import android.graphics.Bitmap
+import android.media.Image
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 data class BarcodeHit(
     val rawValue: String,
@@ -20,16 +19,19 @@ class BarcodeScannerEngine @Inject constructor() {
 
     private val client by lazy { BarcodeScanning.getClient() }
 
-    suspend fun scan(bitmap: Bitmap): List<BarcodeHit> = suspendCancellableCoroutine { cont ->
-        val image = InputImage.fromBitmap(bitmap, 0)
-        client.process(image)
-            .addOnSuccessListener { codes ->
-                cont.resume(codes.mapNotNull { b ->
-                    val v = b.rawValue ?: b.displayValue ?: return@mapNotNull null
-                    BarcodeHit(v, formatName(b.format))
-                })
-            }
-            .addOnFailureListener { e -> cont.resumeWithException(e) }
+    suspend fun scan(bitmap: Bitmap): List<BarcodeHit> =
+        scanInputImage(InputImage.fromBitmap(bitmap, 0))
+
+    /** 直接消费 CameraX MediaImage，避免每帧分配/旋转 Bitmap。 */
+    suspend fun scanMediaImage(mediaImage: Image, rotationDegrees: Int): List<BarcodeHit> =
+        scanInputImage(InputImage.fromMediaImage(mediaImage, rotationDegrees))
+
+    private suspend fun scanInputImage(image: InputImage): List<BarcodeHit> {
+        val codes = client.process(image).await()
+        return codes.mapNotNull { b ->
+            val v = b.rawValue ?: b.displayValue ?: return@mapNotNull null
+            BarcodeHit(v, formatName(b.format))
+        }
     }
 
     private fun formatName(format: Int): String = when (format) {

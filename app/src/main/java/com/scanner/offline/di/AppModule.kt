@@ -43,11 +43,29 @@ object DatabaseModule {
         }
     }
 
+    /** v3 → v4：为文档列表排序、回收站过滤与封面页/最大页码查询补充复合索引 */
+    private val MIGRATION_3_4: Migration = Migration3To4()
+
+    private class Migration3To4 : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_documents_deletedAt` ON `documents` (`deletedAt`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_documents_deletedAt_isFavorite_updatedAt` " +
+                    "ON `documents` (`deletedAt`, `isFavorite`, `updatedAt`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pages_docId_index` ON `pages` (`docId`, `index`)"
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "scanner.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
 
     @Provides

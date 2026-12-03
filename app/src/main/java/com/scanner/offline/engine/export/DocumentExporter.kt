@@ -89,22 +89,25 @@ class DocumentExporter {
         try {
             imagePaths.forEachIndexed { index, path ->
                 val bmp = decodeForPdf(path, maxImageDimension) ?: error("无法解码图片: $path")
-                val (pageWidth, pageHeight) = pageSizeFor(paperSize, bmp.width, bmp.height)
-                val info = PdfDocument.PageInfo
-                    .Builder(pageWidth, pageHeight, index + 1)
-                    .create()
-                val page = pdf.startPage(info)
-                val margin = if (paperSize == PdfPaperSize.ORIGINAL) 0f else PDF_MARGIN_PT
-                val dstRect = drawFittedBitmap(page.canvas, bmp, pageWidth, pageHeight, margin)
-                val text = pageTexts?.getOrNull(index)
-                val blocks = pageBlocks?.getOrNull(index).orEmpty()
-                if (blocks.any { it.text.isNotBlank() && it.boundingBox != null }) {
-                    drawAlignedBlocksTextLayer(page.canvas, blocks, dstRect, bmp.width, bmp.height)
-                } else if (!text.isNullOrBlank()) {
-                    drawInvisibleTextLayer(page.canvas, text, pageWidth, pageHeight, margin)
+                try {
+                    val (pageWidth, pageHeight) = pageSizeFor(paperSize, bmp.width, bmp.height)
+                    val info = PdfDocument.PageInfo
+                        .Builder(pageWidth, pageHeight, index + 1)
+                        .create()
+                    val page = pdf.startPage(info)
+                    val margin = if (paperSize == PdfPaperSize.ORIGINAL) 0f else PDF_MARGIN_PT
+                    val dstRect = drawFittedBitmap(page.canvas, bmp, pageWidth, pageHeight, margin)
+                    val text = pageTexts?.getOrNull(index)
+                    val blocks = pageBlocks?.getOrNull(index).orEmpty()
+                    if (blocks.any { it.text.isNotBlank() && it.boundingBox != null }) {
+                        drawAlignedBlocksTextLayer(page.canvas, blocks, dstRect, bmp.width, bmp.height)
+                    } else if (!text.isNullOrBlank()) {
+                        drawInvisibleTextLayer(page.canvas, text, pageWidth, pageHeight, margin)
+                    }
+                    pdf.finishPage(page)
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
                 }
-                pdf.finishPage(page)
-                bmp.recycle()
             }
             pdf.writeTo(output)
         } finally {
@@ -334,15 +337,20 @@ class DocumentExporter {
     }
 
     fun convertImage(sourcePath: String, format: ExportFormat, output: OutputStream, quality: Int = 92) {
-        val bmp = BitmapFactory.decodeFile(sourcePath) ?: error("无法解码图片: $sourcePath")
-        val compressFormat = when (format) {
-            ExportFormat.JPG -> Bitmap.CompressFormat.JPEG
-            ExportFormat.PNG -> Bitmap.CompressFormat.PNG
-            ExportFormat.WEBP -> webpCompressFormat()
-            else -> error("不支持的图片格式：$format")
+        val bmp = com.scanner.offline.util.BitmapUtils.decode(File(sourcePath))
+            ?: BitmapFactory.decodeFile(sourcePath)
+            ?: error("无法解码图片: $sourcePath")
+        try {
+            val compressFormat = when (format) {
+                ExportFormat.JPG -> Bitmap.CompressFormat.JPEG
+                ExportFormat.PNG -> Bitmap.CompressFormat.PNG
+                ExportFormat.WEBP -> webpCompressFormat()
+                else -> error("不支持的图片格式：$format")
+            }
+            bmp.compress(compressFormat, quality, output)
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
         }
-        bmp.compress(compressFormat, quality, output)
-        bmp.recycle()
     }
 
     /**

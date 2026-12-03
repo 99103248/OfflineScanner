@@ -79,35 +79,55 @@ class PdfToolViewModel @Inject constructor(
                 withContext(Dispatchers.IO) {
                     val files = uris.mapNotNull { copyToCache(it) }
                     require(files.isNotEmpty()) { "请选择 PDF" }
-                    try {
-                        when (action) {
-                            PdfToolAction.MERGE -> {
-                                val sink = storage.createExportSink(Time.nowDocName("merged"), "pdf", "application/pdf")
+                    val resultText = when (action) {
+                        PdfToolAction.MERGE -> {
+                            val sink = storage.createExportSink(Time.nowDocName("merged"), "pdf", "application/pdf")
+                            try {
                                 sink.openOutputStream().use { toolkit.merge(files, it) }
-                                sink.displayName
+                            } catch (t: Throwable) {
+                                sink.deleteQuietly()
+                                throw t
                             }
-                            PdfToolAction.SPLIT -> {
-                                val baseName = Time.nowDocName("page")
-                                val count = toolkit.splitStreaming(files.first()) { i, bmp ->
-                                    val sink = storage.createExportSink("${baseName}_p${i + 1}", "pdf", "application/pdf")
-                                    sink.openOutputStream().use { toolkit.writeBitmapsAsPdf(listOf(bmp), it) }
-                                }
-                                "已拆成 $count 个 PDF"
-                            }
-                            PdfToolAction.EXTRACT -> {
-                                val total = toolkit.pageCount(files.first())
-                                val idx = PdfPageRangeParser.parse(range, total)
-                                require(idx.isNotEmpty()) { "请输入有效页码范围（共 $total 页，例如 1-3,5）" }
-                                val sink = storage.createExportSink(Time.nowDocName("extract"), "pdf", "application/pdf")
-                                sink.openOutputStream().use { toolkit.extract(files.first(), idx, it) }
-                                sink.displayName
-                            }
+                            sink.displayName
                         }
-                    } finally {
-                        files.forEach { storage.deleteCacheFileIfTemp(it.absolutePath) }
+                        PdfToolAction.SPLIT -> {
+                            val baseName = Time.nowDocName("page")
+                            val count = toolkit.splitStreaming(files.first()) { i, bmp ->
+                                val sink = storage.createExportSink("${baseName}_p${i + 1}", "pdf", "application/pdf")
+                                try {
+                                    sink.openOutputStream().use { toolkit.writeBitmapsAsPdf(listOf(bmp), it) }
+                                } catch (t: Throwable) {
+                                    sink.deleteQuietly()
+                                    throw t
+                                }
+                            }
+                            "已拆成 $count 个 PDF"
+                        }
+                        PdfToolAction.EXTRACT -> {
+                            val total = toolkit.pageCount(files.first())
+                            val idx = PdfPageRangeParser.parse(range, total)
+                            require(idx.isNotEmpty()) { "请输入有效页码范围（共 $total 页，例如 1-3,5）" }
+                            val sink = storage.createExportSink(Time.nowDocName("extract"), "pdf", "application/pdf")
+                            try {
+                                sink.openOutputStream().use { toolkit.extract(files.first(), idx, it) }
+                            } catch (t: Throwable) {
+                                sink.deleteQuietly()
+                                throw t
+                            }
+                            sink.displayName
+                        }
                     }
+                    // 仅在操作成功后清理输入临时缓存，出错时（例如页码范围填错）保留已选文件方便直接重试
+                    files.forEach { storage.deleteCacheFileIfTemp(it.absolutePath) }
+                    resultText
                 }
             }.onSuccess(onDone).onFailure { onError(it.message ?: "PDF 处理失败") }
+        }
+    }
+
+    fun deleteTempFile(path: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.deleteCacheFileIfTemp(path)
         }
     }
 
@@ -143,13 +163,20 @@ fun PdfToolScreen(onBack: () -> Unit, viewModel: PdfToolViewModel = hiltViewMode
     var range by remember { mutableStateOf("1-1") }
     var running by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { list ->
-        val added = list.mapNotNull { uri ->
-            val path = UriUtils.copyUriToCache(context, uri, "pdf") ?: return@mapNotNull null
-            val name = uri.lastPathSegment?.substringAfterLast('/') ?: File(path).name
-            SelectedPdfItem(path = path, displayName = name, pageCount = viewModel.inspectPageCount(path))
-        }
-        if (added.isNotEmpty()) {
-            items = items + added
+        if (list.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            running = true
+            val added = withContext(Dispatchers.IO) {
+                list.mapNotNull { uri ->
+                    val path = UriUtils.copyUriToCache(context, uri, "pdf") ?: return@mapNotNull null
+                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: File(path).name
+                    SelectedPdfItem(path = path, displayName = name, pageCount = viewModel.inspectPageCount(path))
+                }
+            }
+            if (added.isNotEmpty()) {
+                items = items + added
+            }
+            running = false
         }
     }
     Scaffold(topBar = {
@@ -216,7 +243,9 @@ fun PdfToolScreen(onBack: () -> Unit, viewModel: PdfToolViewModel = hiltViewMode
                         IconButton(
                             enabled = !running,
                             onClick = {
+                                val removed = items[idx]
                                 items = items.toMutableList().also { it.removeAt(idx) }
+                                viewModel.deleteTempFile(removed.path)
                             }
                         ) { Icon(Icons.Outlined.Close, contentDescription = "移除") }
                     }

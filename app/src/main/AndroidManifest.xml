@@ -10,15 +10,10 @@
         android:name="android.hardware.camera.autofocus"
         android:required="false" />
 
-    <!-- 读取相册（Android 13+ 用 READ_MEDIA_IMAGES，旧版本用 READ_EXTERNAL_STORAGE） -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29"
-        tools:ignore="ScopedStorage" />
+    <!--
+        选图与文件读写全程采用系统 Photo Picker（PickVisualMedia）与 SAF（Storage Access Framework），
+        无需声明 READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE / WRITE_EXTERNAL_STORAGE 等广域存储权限。
+    -->
 
     <!--
         以下两个权限是 MLKit text-recognition 依赖通过传递依赖塞进来的，

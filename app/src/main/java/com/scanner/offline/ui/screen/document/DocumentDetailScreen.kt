@@ -1,6 +1,7 @@
 package com.scanner.offline.ui.screen.document
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -119,7 +120,7 @@ fun DocumentDetailScreen(
     var viewerPageIndex by remember { mutableStateOf<Int?>(null) }
 
     val pickImages = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.appendImages(docId, uris.map { it.toString() })
@@ -287,7 +288,9 @@ fun DocumentDetailScreen(
                         Text("拍照追加")
                     }
                     Button(
-                        onClick = { pickImages.launch("image/*") },
+                        onClick = {
+                        pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f)
                     ) {

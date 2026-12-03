@@ -60,7 +60,9 @@ import com.scanner.offline.domain.model.InputDocumentType
 import com.scanner.offline.domain.model.PdfImageLayout
 import com.scanner.offline.util.ShareUtils
 import com.scanner.offline.util.Time
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,9 +85,13 @@ fun FormatConvertScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val localPath = com.scanner.offline.util.UriUtils.copyUriToCache(context, uri, "convert") ?: uri.toString()
-            sourceUri = localPath
-            sourceLabel = uri.lastPathSegment ?: localPath
+            scope.launch {
+                val localPath = withContext(Dispatchers.IO) {
+                    com.scanner.offline.util.UriUtils.copyUriToCache(context, uri, "convert") ?: uri.toString()
+                }
+                sourceUri = localPath
+                sourceLabel = uri.lastPathSegment ?: localPath
+            }
         }
     }
 

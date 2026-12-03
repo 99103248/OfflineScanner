@@ -18,6 +18,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -66,13 +67,14 @@ class StitchViewModel @Inject constructor(
                         val out = BitmapStitcher.stitch(bmps, mode)
                         try {
                             val r = saveEdited(out, ExportFormat.JPG, Time.nowDocName("stitch"))
+                            // 仅在拼接并保存成功后清理临时缓存，失败时保留以便重试
+                            uris.forEach { storage.deleteCacheFileIfTemp(it) }
                             r.displayName
                         } finally {
                             out.recycle()
                         }
                     } finally {
                         bmps.forEach { if (!it.isRecycled) it.recycle() }
-                        uris.forEach { storage.deleteCacheFileIfTemp(it) }
                     }
                 }
             }.onSuccess(onDone).onFailure { onError(it.message ?: "拼接失败") }
@@ -94,8 +96,17 @@ fun StitchScreen(onBack: () -> Unit, viewModel: StitchViewModel = hiltViewModel(
     val scope = rememberCoroutineScope()
     var uris by remember { mutableStateOf<List<String>>(emptyList()) }
     var mode by remember { mutableStateOf(StitchMode.VERTICAL) }
+    var running by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { list ->
-        uris = list.mapNotNull { com.scanner.offline.util.UriUtils.copyUriToCache(context, it) }
+        if (list.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            running = true
+            val copied = withContext(Dispatchers.IO) {
+                list.mapNotNull { com.scanner.offline.util.UriUtils.copyUriToCache(context, it) }
+            }
+            uris = copied
+            running = false
+        }
     }
     Scaffold(topBar = {
         TopAppBar(title = { Text("图片拼接") }, navigationIcon = {
@@ -103,18 +114,36 @@ fun StitchScreen(onBack: () -> Unit, viewModel: StitchViewModel = hiltViewModel(
         })
     }, snackbarHost = { SnackbarHost(snack) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { pick.launch(arrayOf("image/*")) }) { Text("选择多张图片") }
+            if (running) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Button(onClick = { pick.launch(arrayOf("image/*")) }, enabled = !running) { Text("选择多张图片") }
             Text("已选 ${uris.size} 张")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StitchMode.entries.forEach { m ->
-                    FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.displayName) })
+                    FilterChip(
+                        selected = mode == m,
+                        onClick = { mode = m },
+                        label = { Text(m.displayName) },
+                        enabled = !running
+                    )
                 }
             }
             Button(onClick = {
+                running = true
                 viewModel.stitch(uris, mode,
-                    onDone = { scope.launch { snack.showSnackbar("已保存 $it") } },
-                    onError = { scope.launch { snack.showSnackbar(it) } })
-            }, enabled = uris.size >= 2, modifier = Modifier.fillMaxWidth()) { Text("开始拼接") }
+                    onDone = {
+                        running = false
+                        uris = emptyList()
+                        scope.launch { snack.showSnackbar("已保存 $it") }
+                    },
+                    onError = {
+                        running = false
+                        scope.launch { snack.showSnackbar(it) }
+                    })
+            }, enabled = uris.size >= 2 && !running, modifier = Modifier.fillMaxWidth()) {
+                Text(if (running) "拼接中..." else "开始拼接")
+            }
         }
     }
 }

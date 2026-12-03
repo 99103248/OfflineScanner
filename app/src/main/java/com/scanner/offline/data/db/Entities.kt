@@ -5,7 +5,16 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "documents")
+@Entity(
+    tableName = "documents",
+    indices = [
+        Index(value = ["deletedAt"], name = "index_documents_deletedAt"),
+        Index(
+            value = ["deletedAt", "isFavorite", "updatedAt"],
+            name = "index_documents_deletedAt_isFavorite_updatedAt"
+        )
+    ]
+)
 data class DocumentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
@@ -24,7 +33,10 @@ data class DocumentEntity(
         childColumns = ["docId"],
         onDelete = ForeignKey.CASCADE
     )],
-    indices = [Index("docId")]
+    indices = [
+        Index("docId"),
+        Index(value = ["docId", "index"], name = "index_pages_docId_index")
+    ]
 )
 data class PageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,

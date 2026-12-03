@@ -66,9 +66,9 @@ interface DocumentDao {
                 WHERE p.docId = d.id ORDER BY p.`index` ASC LIMIT 1) AS coverPath
         FROM documents d
         WHERE d.deletedAt IS NULL
-          AND (:q = '' OR d.name LIKE '%' || :q || '%' OR EXISTS (
+          AND (:q = '' OR d.name LIKE '%' || :q || '%' ESCAPE '\' OR EXISTS (
                 SELECT 1 FROM pages p2
-                WHERE p2.docId = d.id AND p2.ocrText LIKE '%' || :q || '%'
+                WHERE p2.docId = d.id AND p2.ocrText LIKE '%' || :q || '%' ESCAPE '\'
               ))
         ORDER BY d.isFavorite DESC, d.updatedAt DESC
         """
@@ -157,5 +157,21 @@ interface DocumentDao {
     suspend fun getDocumentWithPages(id: Long): Pair<DocumentEntity, List<PageEntity>>? {
         val doc = getDocument(id) ?: return null
         return doc to getPagesByDoc(id)
+    }
+
+    /** 原子写入恢复的文档及所有页面，避免中途失败留下残缺记录，同时保留原始时间戳。 */
+    @Transaction
+    suspend fun insertDocumentWithPages(doc: DocumentEntity, pages: List<PageEntity>): Long {
+        val docId = insertDocument(doc)
+        pages.forEachIndexed { idx, p ->
+            insertPage(p.copy(docId = docId, index = idx))
+        }
+        return docId
+    }
+
+    /** 批量原子插入页面（供恢复流程使用，不修改文档 updatedAt）。 */
+    @Transaction
+    suspend fun insertPagesBatch(pages: List<PageEntity>) {
+        pages.forEach { insertPage(it) }
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -118,7 +119,14 @@ fun BatchEditScreen(onBack: () -> Unit, viewModel: BatchEditViewModel = hiltView
     var quality by remember { mutableIntStateOf(80) }
     var running by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { list ->
-        uris = list.mapNotNull { com.scanner.offline.util.UriUtils.copyUriToCache(context, it) }
+        if (list.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            running = true
+            uris = withContext(Dispatchers.IO) {
+                list.mapNotNull { com.scanner.offline.util.UriUtils.copyUriToCache(context, it) }
+            }
+            running = false
+        }
     }
     Scaffold(
         topBar = {
@@ -129,24 +137,31 @@ fun BatchEditScreen(onBack: () -> Unit, viewModel: BatchEditViewModel = hiltView
         snackbarHost = { SnackbarHost(snack) }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { pick.launch(arrayOf("image/*")) }) { Text("选择多张图片") }
+            if (running) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Button(onClick = { pick.launch(arrayOf("image/*")) }, enabled = !running) { Text("选择多张图片") }
             Text("已选 ${uris.size} 张")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = flip, onClick = { flip = !flip }, label = { Text("水平翻转") })
-                FilterChip(selected = rotate, onClick = { rotate = !rotate }, label = { Text("旋转90°") })
+                FilterChip(selected = flip, onClick = { flip = !flip }, label = { Text("水平翻转") }, enabled = !running)
+                FilterChip(selected = rotate, onClick = { rotate = !rotate }, label = { Text("旋转90°") }, enabled = !running)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(ExportFormat.JPG, ExportFormat.PNG, ExportFormat.WEBP).forEach { f ->
-                    FilterChip(selected = format == f, onClick = { format = f }, label = { Text(f.extension.uppercase()) })
+                    FilterChip(selected = format == f, onClick = { format = f }, label = { Text(f.extension.uppercase()) }, enabled = !running)
                 }
             }
             Text("压缩质量 $quality")
-            Slider(value = quality.toFloat(), onValueChange = { quality = it.toInt() }, valueRange = 40f..100f)
+            Slider(value = quality.toFloat(), onValueChange = { quality = it.toInt() }, valueRange = 40f..100f, enabled = !running)
             Button(
                 onClick = {
                     running = true
                     viewModel.run(uris, rotate, flip, format, quality,
-                        onDone = { n -> running = false; scope.launch { snack.showSnackbar("已导出 $n 张") } },
+                        onDone = { n ->
+                            running = false
+                            uris = emptyList()
+                            scope.launch { snack.showSnackbar("已导出 $n 张") }
+                        },
                         onError = { e -> running = false; scope.launch { snack.showSnackbar(e) } }
                     )
                 },

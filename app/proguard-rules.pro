@@ -1,75 +1,50 @@
 # ============================================================
-#  代码混淆规则
+#  代码混淆与 R8 裁剪规则
 # ============================================================
 
-# 通用属性保留
+# 保留基础调试行号与泛型签名，便于崩溃栈排查
 -keepattributes *Annotation*,InnerClasses,Signature,Exceptions,SourceFile,LineNumberTable,EnclosingMethod
 -keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeVisibleTypeAnnotations
 
 # ------------------------------------------------------------
-# 应用自身代码：按层收紧
-# domain model（序列化 / 反序列化 / Room Entity 需要字段名）
-# engine / util / export 层允许混淆
+# 应用自身代码：仅保留确实需要反射/序列化的模型，其余交给 R8 充分裁剪与混淆
 # ------------------------------------------------------------
-
-# Domain models & DB entities（Room Entity、数据类等需要字段名称）
 -keep class com.scanner.offline.domain.model.** { *; }
--keep class com.scanner.offline.data.db.** { *; }
--keep class com.scanner.offline.data.storage.** { *; }
 
 # Hilt 注入的 ViewModel 允许混淆与压缩未用方法，仅保留构造入口
 -keep,allowobfuscation,allowshrinking @dagger.hilt.android.lifecycle.HiltViewModel class * {
     @javax.inject.Inject <init>(...);
 }
-# ------------------------------------------------------------
-# Hilt
-# ------------------------------------------------------------
--keep,allowobfuscation,allowshrinking @dagger.hilt.android.lifecycle.HiltViewModel class *
--keep class dagger.hilt.** { *; }
--keep class * extends dagger.hilt.android.internal.managers.* { *; }
--keep @dagger.Module class * { *; }
--keep @dagger.hilt.InstallIn class * { *; }
--keep @dagger.hilt.android.HiltAndroidApp class * { *; }
--keep @dagger.hilt.android.AndroidEntryPoint class * { *; }
--keepclasseswithmembers class * {
-    @dagger.hilt.* <methods>;
-}
--keepclasseswithmembernames class * {
-    @javax.inject.* *;
-}
 
 # ------------------------------------------------------------
-# Compose
-# ------------------------------------------------------------
--keep class androidx.compose.runtime.** { *; }
--keep class androidx.compose.ui.tooling.** { *; }
--keepclassmembers class androidx.compose.runtime.** { *; }
-
-# ------------------------------------------------------------
-# Room
+# Room（AAR 已附带 consumer rules，保留最小兜底）
 # ------------------------------------------------------------
 -keep class * extends androidx.room.RoomDatabase { *; }
--keep @androidx.room.Entity class * { *; }
--keep @androidx.room.Dao class * { *; }
--keep @androidx.room.Database class * { *; }
 -dontwarn androidx.room.paging.**
 
 # ------------------------------------------------------------
-# MLKit
+# MLKit & Play Services
+# 官方 AAR 已自带精准的 consumer proguard rules（含 JNI 与 ComponentRegistrar），
+# 不再写全局 -keep，允许 R8 裁剪未用到的 Play Services / 传递依赖类。
 # ------------------------------------------------------------
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 
 # ------------------------------------------------------------
-# OpenCV
+# OpenCV：仅保留实际使用到的 core / imgproc / Utils / Loader 与 native 方法，
+# 允许 R8 裁掉未使用的 dnn / calib3d / video / stitching / objdetect 等 Java 包装类。
 # ------------------------------------------------------------
--keep class org.opencv.** { *; }
+-keep class org.opencv.android.OpenCVLoader { *; }
+-keep class org.opencv.android.Utils { *; }
+-keep class org.opencv.core.** { *; }
+-keep class org.opencv.imgproc.Imgproc { *; }
+-keepclasseswithmembernames,includedescriptorclasses class org.opencv.** {
+    native <methods>;
+}
 -dontwarn org.opencv.**
 
 # ------------------------------------------------------------
-# RapidOCR + ONNX Runtime
+# RapidOCR + ONNX Runtime（含 JNI 回调与反射配置，完整保留）
 # ------------------------------------------------------------
 -keep class io.github.hzkitty.** { *; }
 -keep class ai.onnxruntime.** { *; }
@@ -77,13 +52,9 @@
 -dontwarn ai.onnxruntime.**
 
 # ------------------------------------------------------------
-# Coil
+# Coil / Kotlin Coroutines
 # ------------------------------------------------------------
 -dontwarn coil.**
-
-# ------------------------------------------------------------
-# Kotlin / Coroutines
-# ------------------------------------------------------------
 -dontwarn kotlinx.coroutines.**
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 -keepclassmembernames class kotlinx.coroutines.** { volatile <fields>; }

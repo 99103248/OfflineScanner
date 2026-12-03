@@ -8,10 +8,13 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -123,6 +126,26 @@ class BarcodeViewModel @Inject constructor(
         }
     }
 
+    /** 直接把 CameraX ImageProxy 交给 MLKit MediaImage 识别，零 Bitmap 拷贝且安全关闭 ImageProxy。 */
+    @androidx.annotation.OptIn(ExperimentalGetImage::class)
+    fun scanImageProxy(proxy: ImageProxy, onFound: (List<BarcodeHit>) -> Unit) {
+        val mediaImage = proxy.image
+        if (mediaImage == null) {
+            proxy.close()
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val list = runCatching {
+                    scanner.scanMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
+                }.getOrDefault(emptyList())
+                if (list.isNotEmpty()) onFound(list)
+            } finally {
+                proxy.close()
+            }
+        }
+    }
+
     private fun decode(imageUri: String) =
         File(imageUri).takeIf { it.exists() }?.let { BitmapUtils.decode(it) }
             ?: run {
@@ -145,24 +168,48 @@ fun BarcodeScreen(onBack: () -> Unit, viewModel: BarcodeViewModel = hiltViewMode
     var liveScan by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
-        onDispose { runCatching { analysisExecutor.shutdown() } }
+        onDispose {
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { cameraProvider?.unbindAll() }
+            runCatching { analysisExecutor.shutdown() }
+        }
     }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    DisposableEffect(liveScan) {
+        onDispose {
+            if (!liveScan) {
+                runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                runCatching { cameraProvider?.unbindAll() }
+                boundCamera = null
+                torchOn = false
+            }
+        }
+    }
+
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { u ->
             liveScan = false
-            val path = UriUtils.copyUriToCache(context, u) ?: u.toString()
-            viewModel.scan(
-                path,
-                onDone = {
-                    hits = it
-                    if (it.isEmpty()) scope.launch { snack.showSnackbar("未识别到条码") }
-                },
-                onError = { scope.launch { snack.showSnackbar(it) } }
-            )
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { cameraProvider?.unbindAll() }
+            boundCamera = null
+            torchOn = false
+            scope.launch {
+                val path = withContext(Dispatchers.IO) {
+                    UriUtils.copyUriToCache(context, u) ?: u.toString()
+                }
+                viewModel.scan(
+                    path,
+                    onDone = {
+                        hits = it
+                        if (it.isEmpty()) scope.launch { snack.showSnackbar("未识别到条码") }
+                    },
+                    onError = { scope.launch { snack.showSnackbar(it) } }
+                )
+            }
         }
     }
 
@@ -204,10 +251,18 @@ fun BarcodeScreen(onBack: () -> Unit, viewModel: BarcodeViewModel = hiltViewMode
             ) {
                 Button(
                     onClick = {
-                        if (!cameraPermission.status.isGranted) {
-                            cameraPermission.launchPermissionRequest()
+                        if (liveScan) {
+                            liveScan = false
+                            torchOn = false
+                            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                            runCatching { cameraProvider?.unbindAll() }
+                            boundCamera = null
+                        } else {
+                            if (!cameraPermission.status.isGranted) {
+                                cameraPermission.launchPermissionRequest()
+                            }
+                            liveScan = true
                         }
-                        liveScan = !liveScan
                     },
                     modifier = Modifier.weight(1f)
                 ) {
@@ -216,7 +271,9 @@ fun BarcodeScreen(onBack: () -> Unit, viewModel: BarcodeViewModel = hiltViewMode
                     Text(if (liveScan) "停止相机扫码" else "相机实时扫码")
                 }
                 OutlinedButton(
-                    onClick = { pick.launch("image/*") },
+                    onClick = {
+                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.PhotoLibrary, null)
@@ -242,6 +299,7 @@ fun BarcodeScreen(onBack: () -> Unit, viewModel: BarcodeViewModel = hiltViewMode
                                 val future = ProcessCameraProvider.getInstance(ctx)
                                 future.addListener({
                                     val provider = future.get()
+                                    cameraProvider = provider
                                     val preview = Preview.Builder().build().apply {
                                         setSurfaceProvider(previewView.surfaceProvider)
                                     }
@@ -257,24 +315,13 @@ fun BarcodeScreen(onBack: () -> Unit, viewModel: BarcodeViewModel = hiltViewMode
                                                     return@setAnalyzer
                                                 }
                                                 lastTs = now
-                                                try {
-                                                    val raw = proxy.toBitmap()
-                                                    val deg = proxy.imageInfo.rotationDegrees
-                                                    val bmp = if (deg != 0) {
-                                                        val m = Matrix().apply { postRotate(deg.toFloat()) }
-                                                        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, false)
-                                                            .also { if (it !== raw) raw.recycle() }
-                                                    } else raw
-                                                    viewModel.scanBitmap(bmp) { found ->
-                                                        hits = found
-                                                        liveScan = false
-                                                        torchOn = false
-                                                        boundCamera = null
-                                                        runCatching { provider.unbindAll() }
-                                                    }
-                                                } catch (_: Throwable) {
-                                                } finally {
-                                                    proxy.close()
+                                                viewModel.scanImageProxy(proxy) { found ->
+                                                    hits = found
+                                                    liveScan = false
+                                                    torchOn = false
+                                                    runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                                                    boundCamera = null
+                                                    runCatching { provider.unbindAll() }
                                                 }
                                             }
                                         }

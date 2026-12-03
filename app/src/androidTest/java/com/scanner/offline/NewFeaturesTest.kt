@@ -438,4 +438,81 @@ class NewFeaturesTest {
         assertTrue("应至少清理 1 个文件", removed >= 1)
         assertTrue("缓存文件应已删除", !f.exists())
     }
+
+    @Test
+    fun backup_restore_preserves_updatedAt_and_blocks_manifest_path_traversal() = runBlocking {
+        val dao = db.documentDao()
+        val repo = DocumentRepositoryImpl(dao)
+        val storage = StorageManager(context, ExportPreferences(context))
+        val backup = BackupManager(context, repo, storage)
+
+        val bitmap = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawColor(Color.WHITE)
+        val img = writeBitmap("ts_preserve.jpg", bitmap)
+        bitmap.recycle()
+
+        val oldUpdatedAt = 1_700_000_000_000L
+        val docId = repo.createImported("OldTimestampDoc", oldUpdatedAt - 10_000L, oldUpdatedAt, true)
+        repo.insertImportedPages(
+            listOf(
+                Page(
+                    docId = docId,
+                    index = 0,
+                    originalPath = img.absolutePath,
+                    processedPath = img.absolutePath,
+                    thumbnailPath = img.absolutePath,
+                    ocrText = "时间戳保留测试",
+                    ocrLanguage = Language.CHINESE
+                )
+            )
+        )
+
+        val buf = ByteArrayOutputStream()
+        backup.backupTo(buf)
+        val restoreRes = backup.restoreFrom(ByteArrayInputStream(buf.toByteArray()))
+        assertEquals(1, restoreRes.documentCount)
+
+        val restored = dao.observeActiveDocuments("").first()
+            .first { it.name == "OldTimestampDoc" && it.id != docId }
+        assertEquals("恢复后应保留原文档的 updatedAt 时间戳", oldUpdatedAt, restored.updatedAt)
+
+        // 构造含 manifest.json 路径穿越字段的恶意 zip，确认不会读取外部私有文件
+        val evilZip = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(evilZip).use { zos ->
+            val manifest = """
+                {
+                  "app":"OffScan",
+                  "version":1,
+                  "documents":[{
+                    "name":"EvilDoc",
+                    "createdAt":1700000000000,
+                    "updatedAt":1700000000000,
+                    "isFavorite":false,
+                    "pages":[{
+                      "index":0,
+                      "original":"../ts_preserve.jpg",
+                      "processed":"../ts_preserve.jpg",
+                      "thumbnail":"../ts_preserve.jpg",
+                      "ocrText":"evil"
+                    }]
+                  }]
+                }
+            """.trimIndent()
+            zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+            zos.write(manifest.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val evilRes = backup.restoreFrom(ByteArrayInputStream(evilZip.toByteArray()))
+        assertEquals("路径穿越页面应被拒绝导入", 0, evilRes.pageCount)
+    }
+
+    @Test
+    fun repository_search_escapes_like_wildcards() = runBlocking {
+        val repo = DocumentRepositoryImpl(db.documentDao())
+        val exact = repo.create("100% 离线")
+        repo.create("1000 离线")
+
+        val hits = repo.observeAll("100%").first()
+        assertEquals(listOf(exact), hits.map { it.id })
+    }
 }

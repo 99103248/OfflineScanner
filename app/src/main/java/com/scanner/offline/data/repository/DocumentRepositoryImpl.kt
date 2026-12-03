@@ -23,7 +23,7 @@ class DocumentRepositoryImpl @Inject constructor(
 ) : DocumentRepository {
 
     override fun observeAll(query: String): Flow<List<Document>> =
-        dao.observeActiveDocuments(query).map { list ->
+        dao.observeActiveDocuments(escapeLikeQuery(query)).map { list ->
             list.map { it.toDomain() }
         }
 
@@ -150,6 +150,51 @@ class DocumentRepositoryImpl @Inject constructor(
         )
     )
 
+    override suspend fun restoreDocumentWithPages(
+        name: String,
+        createdAt: Long,
+        updatedAt: Long,
+        isFavorite: Boolean,
+        pages: List<Page>
+    ): Long {
+        val docEntity = DocumentEntity(
+            name = name,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+            isFavorite = isFavorite
+        )
+        val pageEntities = pages.mapIndexed { idx, page ->
+            PageEntity(
+                docId = 0L,
+                index = idx,
+                originalPath = page.originalPath,
+                processedPath = page.processedPath,
+                thumbnailPath = page.thumbnailPath,
+                ocrText = page.ocrText,
+                ocrLanguage = page.ocrLanguage?.code,
+                ocrBlocksJson = OcrBlockCodec.encode(page.ocrBlocks).takeIf { it.isNotBlank() }
+            )
+        }
+        return dao.insertDocumentWithPages(docEntity, pageEntities)
+    }
+
+    override suspend fun insertImportedPages(pages: List<Page>) {
+        if (pages.isEmpty()) return
+        val entities = pages.map { page ->
+            PageEntity(
+                docId = page.docId,
+                index = page.index,
+                originalPath = page.originalPath,
+                processedPath = page.processedPath,
+                thumbnailPath = page.thumbnailPath,
+                ocrText = page.ocrText,
+                ocrLanguage = page.ocrLanguage?.code,
+                ocrBlocksJson = OcrBlockCodec.encode(page.ocrBlocks).takeIf { it.isNotBlank() }
+            )
+        }
+        dao.insertPagesBatch(entities)
+    }
+
     override suspend fun getAllForBackup(): List<Document> =
         dao.getAllDocuments()
             .filter { it.deletedAt == null }
@@ -185,6 +230,16 @@ class DocumentRepositoryImpl @Inject constructor(
                 .forEach { path -> runCatching { File(path).delete() } }
             dao.reindexPages(p.docId)
             dao.touchDocument(p.docId, System.currentTimeMillis())
+        }
+    }
+}
+
+private fun escapeLikeQuery(raw: String): String {
+    if (raw.isEmpty()) return ""
+    return buildString(raw.length + 4) {
+        for (ch in raw) {
+            if (ch == '\\' || ch == '%' || ch == '_') append('\\')
+            append(ch)
         }
     }
 }

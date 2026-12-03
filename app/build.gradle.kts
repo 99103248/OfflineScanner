@@ -109,6 +109,11 @@ android {
         buildConfig = true
     }
     packaging {
+        jniLibs {
+            // 直接分发 Release APK 时启用 .so 压缩，可将下载包体积从 ~87MB 压降至 ~50MB 以下；
+            // 若未来改为 Google Play AAB 分发，可切换回 false。
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -116,11 +121,17 @@ android {
                 "META-INF/LICENSE.txt",
                 "META-INF/NOTICE",
                 "META-INF/NOTICE.txt",
-                "META-INF/*.kotlin_module"
+                "META-INF/androidx/**/LICENSE.txt",
+                "META-INF/*.kotlin_module",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "okhttp3/**"
             )
         }
     }
     androidResources {
+        // 仅保留中/英文资源，裁掉三方库自带的 80+ 种未使用语言表
+        localeFilters += listOf("zh", "zh-rCN", "en")
         // PaddleOCR 后续会用到的离线模型（.nb / .tflite）不要被压缩
         noCompress += listOf("nb", "tflite", "txt")
     }

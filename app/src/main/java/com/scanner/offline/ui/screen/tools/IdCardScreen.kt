@@ -2,6 +2,7 @@ package com.scanner.offline.ui.screen.tools
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -68,10 +69,10 @@ fun IdCardScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
-    val pickFront = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val pickFront = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let { viewModel.setFront(it.toString()) }
     }
-    val pickBack = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val pickBack = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let { viewModel.setBack(it.toString()) }
     }
 
@@ -112,13 +113,17 @@ fun IdCardScreen(
                     label = "正面",
                     path = state.frontPath,
                     modifier = Modifier.weight(1f),
-                    onClick = { pickFront.launch("image/*") }
+                    onClick = {
+                        pickFront.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                 )
                 ImageSlot(
                     label = "反面",
                     path = state.backPath,
                     modifier = Modifier.weight(1f),
-                    onClick = { pickBack.launch("image/*") }
+                    onClick = {
+                        pickBack.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                 )
             }
 

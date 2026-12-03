@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -40,10 +41,12 @@ class MeViewModel @Inject constructor(
             val (docBytes, cacheBytes) = withContext(Dispatchers.IO) {
                 storage.calculateDocumentsBytes() to storage.calculateCacheBytes()
             }
-            _state.value = _state.value.copy(
-                documentsSizeText = formatBytes(docBytes),
-                cacheSizeText = formatBytes(cacheBytes)
-            )
+            _state.update {
+                it.copy(
+                    documentsSizeText = formatBytes(docBytes),
+                    cacheSizeText = formatBytes(cacheBytes)
+                )
+            }
         }
     }
 
@@ -51,90 +54,109 @@ class MeViewModel @Inject constructor(
         viewModelScope.launch {
             val count = withContext(Dispatchers.IO) { storage.clearAllCache() }
             refreshStorageStats()
-            _state.value = _state.value.copy(
-                lastActionMessage = if (count > 0) "已清理 $count 个临时缓存文件" else "临时缓存已很干净"
-            )
+            _state.update {
+                it.copy(
+                    lastActionMessage = if (count > 0) "已清理 $count 个临时缓存文件" else "临时缓存已很干净"
+                )
+            }
         }
     }
 
     /** 用户在 SAF 选择器里选完目录之后回调这里 */
     fun onDirectoryChosen(uri: Uri) {
         val ok = exportPrefs.setCustomExportDirUri(uri)
-        _state.value = _state.value.copy(
-            exportDirSummary = exportPrefs.describeCurrentDir(),
-            isCustomDirSet = exportPrefs.getCustomExportDirUri() != null,
-            lastActionMessage = if (ok) "导出目录已更新" else "保存导出目录失败，请重试"
-        )
+        _state.update {
+            it.copy(
+                exportDirSummary = exportPrefs.describeCurrentDir(),
+                isCustomDirSet = exportPrefs.getCustomExportDirUri() != null,
+                lastActionMessage = if (ok) "导出目录已更新" else "保存导出目录失败，请重试"
+            )
+        }
     }
 
     /** 用户点了"恢复默认"按钮 */
     fun onResetToDefault() {
         exportPrefs.clearCustomExportDir()
-        _state.value = _state.value.copy(
-            exportDirSummary = exportPrefs.describeCurrentDir(),
-            isCustomDirSet = false,
-            lastActionMessage = "已恢复为默认导出目录"
-        )
+        _state.update {
+            it.copy(
+                exportDirSummary = exportPrefs.describeCurrentDir(),
+                isCustomDirSet = false,
+                lastActionMessage = "已恢复为默认导出目录"
+            )
+        }
     }
 
     fun backup(uri: Uri) {
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, progress = 0f, lastActionMessage = null)
+            _state.update { it.copy(busy = true, progress = 0f, lastActionMessage = null) }
             runCatching {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { os ->
                         backupManager.backupTo(os) { done, total ->
-                            _state.value = _state.value.copy(
-                                progress = done.toFloat() / total.coerceAtLeast(1),
-                                progressText = "正在备份 $done/$total"
-                            )
+                            _state.update {
+                                it.copy(
+                                    progress = done.toFloat() / total.coerceAtLeast(1),
+                                    progressText = "正在备份 $done/$total"
+                                )
+                            }
                         }
                     } ?: error("无法写入备份文件")
                 }
             }.onSuccess { summary ->
-                _state.value = _state.value.copy(
-                    busy = false, progressText = null,
-                    lastActionMessage = "已备份 ${summary.documentCount} 个文档、${summary.pageCount} 页"
-                )
+                _state.update {
+                    it.copy(
+                        busy = false, progressText = null,
+                        lastActionMessage = "已备份 ${summary.documentCount} 个文档、${summary.pageCount} 页"
+                    )
+                }
             }.onFailure { e ->
-                _state.value = _state.value.copy(
-                    busy = false, progressText = null,
-                    lastActionMessage = "备份失败：${e.message ?: ""}"
-                )
+                _state.update {
+                    it.copy(
+                        busy = false, progressText = null,
+                        lastActionMessage = "备份失败：${e.message ?: ""}"
+                    )
+                }
             }
         }
     }
 
     fun restore(uri: Uri) {
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, progress = 0f, lastActionMessage = null)
+            _state.update { it.copy(busy = true, progress = 0f, lastActionMessage = null) }
             runCatching {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         backupManager.restoreFrom(input) { done, total ->
-                            _state.value = _state.value.copy(
-                                progress = done.toFloat() / total.coerceAtLeast(1),
-                                progressText = "正在恢复 $done/$total"
-                            )
+                            _state.update {
+                                it.copy(
+                                    progress = done.toFloat() / total.coerceAtLeast(1),
+                                    progressText = "正在恢复 $done/$total"
+                                )
+                            }
                         }
                     } ?: error("无法读取备份文件")
                 }
             }.onSuccess { summary ->
-                _state.value = _state.value.copy(
-                    busy = false, progressText = null,
-                    lastActionMessage = "已恢复 ${summary.documentCount} 个文档、${summary.pageCount} 页"
-                )
+                refreshStorageStats()
+                _state.update {
+                    it.copy(
+                        busy = false, progressText = null,
+                        lastActionMessage = "已恢复 ${summary.documentCount} 个文档、${summary.pageCount} 页"
+                    )
+                }
             }.onFailure { e ->
-                _state.value = _state.value.copy(
-                    busy = false, progressText = null,
-                    lastActionMessage = "恢复失败：${e.message ?: ""}"
-                )
+                _state.update {
+                    it.copy(
+                        busy = false, progressText = null,
+                        lastActionMessage = "恢复失败：${e.message ?: ""}"
+                    )
+                }
             }
         }
     }
 
     fun onMessageShown() {
-        _state.value = _state.value.copy(lastActionMessage = null)
+        _state.update { it.copy(lastActionMessage = null) }
     }
 
     private fun buildState(): MeUiState {

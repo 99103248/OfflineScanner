@@ -51,14 +51,12 @@ class DocumentDetailViewModel @Inject constructor(
         if (name.isBlank()) return
         viewModelScope.launch {
             repo.rename(id, name.trim())
-            reload(id)
         }
     }
 
     fun deletePage(docId: Long, pageId: Long) {
         viewModelScope.launch {
             repo.deletePage(pageId)
-            reload(docId)
         }
     }
 
@@ -73,7 +71,6 @@ class DocumentDetailViewModel @Inject constructor(
         ids.add(target, moved)
         viewModelScope.launch {
             repo.reorderPages(docId, ids)
-            reload(docId)
         }
     }
 
@@ -83,7 +80,6 @@ class DocumentDetailViewModel @Inject constructor(
         val ids = listOf(pageId) + pages.map { it.id }.filter { it != pageId }
         viewModelScope.launch {
             repo.reorderPages(docId, ids)
-            reload(docId)
         }
     }
 
@@ -91,7 +87,6 @@ class DocumentDetailViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { rotatePage(pageId, clockwise) }
                 .onFailure { e -> _state.update { it.copy(error = e.message ?: "旋转失败") } }
-            reload(docId)
         }
     }
 
@@ -106,7 +101,6 @@ class DocumentDetailViewModel @Inject constructor(
                 .onFailure { e ->
                     _state.update { it.copy(busy = false, progressText = null, error = e.message ?: "滤镜处理失败") }
                 }
-            reload(docId)
         }
     }
 
@@ -138,12 +132,12 @@ class DocumentDetailViewModel @Inject constructor(
                     it.copy(busy = false, progressText = null, error = e.message ?: "追加页面失败")
                 }
             }
-            reload(docId)
         }
     }
 
     /** 整份文档逐页 OCR；已有文字的页面会跳过，避免覆盖用户校对结果。 */
     fun ocrAll(docId: Long) {
+        if (_state.value.busy) return
         viewModelScope.launch {
             val pages = repo.get(docId)?.pages.orEmpty()
             if (pages.isEmpty()) return@launch
@@ -169,7 +163,6 @@ class DocumentDetailViewModel @Inject constructor(
                     message = if (failed == 0) "识别完成" else "识别完成，$failed 页失败"
                 )
             }
-            reload(docId)
         }
     }
 
@@ -179,10 +172,6 @@ class DocumentDetailViewModel @Inject constructor(
 
     fun consumeMessage() {
         _state.update { it.copy(message = null, error = null) }
-    }
-
-    private suspend fun reload(id: Long) {
-        _state.update { it.copy(doc = repo.get(id)) }
     }
 }
 

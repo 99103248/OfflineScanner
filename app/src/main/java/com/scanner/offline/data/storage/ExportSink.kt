@@ -44,6 +44,9 @@ sealed class ExportSink {
      */
     abstract fun openOutputStream(): OutputStream
 
+    /** 写入失败或取消时清理已创建的空/残缺目标文件，避免导出目录残留垃圾文件。 */
+    abstract fun deleteQuietly()
+
     /**
      * 默认导出目录里的本地文件（直接 FileOutputStream）。
      */
@@ -66,6 +69,10 @@ sealed class ExportSink {
             }
 
         override fun openOutputStream(): OutputStream = FileOutputStream(file)
+
+        override fun deleteQuietly() {
+            runCatching { if (file.exists()) file.delete() }
+        }
     }
 
     /**
@@ -83,6 +90,10 @@ sealed class ExportSink {
         override fun openOutputStream(): OutputStream =
             context.contentResolver.openOutputStream(documentFile.uri, "w")
                 ?: error("无法打开 SAF 输出流：${documentFile.uri}")
+
+        override fun deleteQuietly() {
+            runCatching { documentFile.delete() }
+        }
     }
 }
 

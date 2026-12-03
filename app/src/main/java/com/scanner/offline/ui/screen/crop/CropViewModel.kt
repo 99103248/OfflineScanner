@@ -13,6 +13,7 @@ import com.scanner.offline.util.BitmapUtils
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ class CropViewModel @Inject constructor(
 
     private val _state = MutableStateFlow<CropState>(CropState.Loading)
     val state: StateFlow<CropState> = _state.asStateFlow()
+    private val ownedBitmaps = mutableSetOf<Bitmap>()
 
     fun load(imageUri: String) {
         viewModelScope.launch {
@@ -49,8 +51,13 @@ class CropViewModel @Inject constructor(
                 _state.value = CropState.Error("无法读取图片")
                 return@launch
             }
-            val corners = edgeDetector.detect(bmp)
+            ownedBitmaps += bmp
+            val corners = withContext(Dispatchers.Default) { edgeDetector.detect(bmp) }
+            val previous = (_state.value as? CropState.Ready)?.bitmap
             _state.value = CropState.Ready(bmp, corners)
+            if (previous != null && previous !== bmp) {
+                scheduleRecycle(previous)
+            }
         }
     }
 
@@ -113,18 +120,23 @@ class CropViewModel @Inject constructor(
 
     fun rotate90(clockwise: Boolean) {
         val cur = _state.value as? CropState.Ready ?: return
+        val oldBitmap = cur.bitmap
         viewModelScope.launch {
             val (rotated, corners) = withContext(Dispatchers.Default) {
                 val matrix = android.graphics.Matrix().apply {
                     postRotate(if (clockwise) 90f else -90f)
                 }
                 val next = Bitmap.createBitmap(
-                    cur.bitmap, 0, 0, cur.bitmap.width, cur.bitmap.height, matrix, true
+                    oldBitmap, 0, 0, oldBitmap.width, oldBitmap.height, matrix, true
                 )
                 val nextCorners = edgeDetector.detect(next)
                 next to nextCorners
             }
+            ownedBitmaps += rotated
             _state.value = CropState.Ready(rotated, corners)
+            if (rotated !== oldBitmap) {
+                scheduleRecycle(oldBitmap)
+            }
         }
     }
 
@@ -151,6 +163,24 @@ class CropViewModel @Inject constructor(
                 onFailure = { onError(it.message ?: "裁剪失败") }
             )
         }
+    }
+
+    private fun scheduleRecycle(old: Bitmap) {
+        viewModelScope.launch {
+            // 延后约两帧等待 Compose 完成新位图重组绘制，再释放旧位图内存
+            delay(200)
+            val current = (_state.value as? CropState.Ready)?.bitmap
+            if (old !== current && !old.isRecycled) {
+                ownedBitmaps.remove(old)
+                old.recycle()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        ownedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        ownedBitmaps.clear()
+        super.onCleared()
     }
 
     sealed class CropState {

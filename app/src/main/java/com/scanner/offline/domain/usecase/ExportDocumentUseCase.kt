@@ -41,12 +41,8 @@ class ExportDocumentUseCase @Inject constructor(
 
         when (format) {
             ExportFormat.PDF -> {
-                val sink = storage.createExportSink(
-                    name = doc.name,
-                    extension = format.extension,
-                    mimeType = format.mimeType
-                )
                 if (searchablePdf) {
+                    // 先完成所有缺字页面的 OCR，避免 OCR 失败或中途取消在导出目录留下 0 字节空 PDF
                     val ocrPairs = doc.pages.map { p ->
                         if (!p.ocrText.isNullOrBlank()) {
                             p.ocrText to p.ocrBlocks
@@ -55,7 +51,12 @@ class ExportDocumentUseCase @Inject constructor(
                             res.text to res.blocks
                         }
                     }
-                    sink.openOutputStream().use { os ->
+                    val sink = storage.createExportSink(
+                        name = doc.name,
+                        extension = format.extension,
+                        mimeType = format.mimeType
+                    )
+                    writeOrCleanup(sink) { os ->
                         exporter.imagesToSearchablePdf(
                             imagePaths = doc.pages.map { it.processedPath },
                             pageTexts = ocrPairs.map { it.first },
@@ -65,21 +66,27 @@ class ExportDocumentUseCase @Inject constructor(
                             pageBlocks = ocrPairs.map { it.second }
                         )
                     }
+                    listOf(sink.toResult(format))
                 } else {
                     val paths = doc.pages.map { it.processedPath }
-                    sink.openOutputStream().use { os ->
+                    val sink = storage.createExportSink(
+                        name = doc.name,
+                        extension = format.extension,
+                        mimeType = format.mimeType
+                    )
+                    writeOrCleanup(sink) { os ->
                         exporter.imagesToPdf(
                             paths, os,
                             paperSize = pdfPaper, maxImageDimension = pdfMaxImageDimension
                         )
                     }
+                    listOf(sink.toResult(format))
                 }
-                listOf(sink.toResult(format))
             }
             ExportFormat.WORD -> {
                 val texts = doc.pages.map { it.ocrText ?: ocr(it.processedPath, ocrLanguage, it.id).text }
                 val sink = storage.createExportSink(doc.name, format.extension, format.mimeType)
-                sink.openOutputStream().use { os -> exporter.textsToWord(texts, os) }
+                writeOrCleanup(sink) { os -> exporter.textsToWord(texts, os) }
                 listOf(sink.toResult(format))
             }
             ExportFormat.EXCEL -> {
@@ -92,13 +99,13 @@ class ExportDocumentUseCase @Inject constructor(
                     }
                 }
                 val sink = storage.createExportSink(doc.name, format.extension, format.mimeType)
-                sink.openOutputStream().use { os -> exporter.tableToExcel(tables, os) }
+                writeOrCleanup(sink) { os -> exporter.tableToExcel(tables, os) }
                 listOf(sink.toResult(format))
             }
             ExportFormat.TXT -> {
                 val texts = doc.pages.map { it.ocrText ?: ocr(it.processedPath, ocrLanguage, it.id).text }
                 val sink = storage.createExportSink(doc.name, format.extension, format.mimeType)
-                sink.openOutputStream().use { os -> exporter.textsToTxt(texts, os) }
+                writeOrCleanup(sink) { os -> exporter.textsToTxt(texts, os) }
                 listOf(sink.toResult(format))
             }
             ExportFormat.JPG, ExportFormat.PNG, ExportFormat.WEBP -> {
@@ -106,12 +113,24 @@ class ExportDocumentUseCase @Inject constructor(
                 doc.pages.mapIndexed { index, page ->
                     val pageName = if (doc.pages.size == 1) doc.name else "${doc.name}_${index + 1}"
                     val sink = storage.createExportSink(pageName, format.extension, format.mimeType)
-                    sink.openOutputStream().use { os ->
+                    writeOrCleanup(sink) { os ->
                         exporter.convertImage(page.processedPath, format, os, quality = imageQuality.coerceIn(40, 100))
                     }
                     sink.toResult(format)
                 }
             }
+        }
+    }
+
+    private inline fun writeOrCleanup(
+        sink: com.scanner.offline.data.storage.ExportSink,
+        block: (java.io.OutputStream) -> Unit
+    ) {
+        try {
+            sink.openOutputStream().use(block)
+        } catch (t: Throwable) {
+            sink.deleteQuietly()
+            throw t
         }
     }
 

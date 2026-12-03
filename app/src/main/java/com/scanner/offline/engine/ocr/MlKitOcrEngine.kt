@@ -12,11 +12,9 @@ import com.scanner.offline.domain.model.BoundingBox
 import com.scanner.offline.domain.model.Language
 import com.scanner.offline.domain.model.OcrResult
 import com.scanner.offline.domain.model.TextBlock
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.system.measureTimeMillis
 
 /**
@@ -83,40 +81,34 @@ class MlKitOcrEngine @Inject constructor() : OcrEngine {
         recognizer: TextRecognizer,
         bitmap: Bitmap,
         language: Language
-    ): OcrResult = suspendCancellableCoroutine { cont ->
+    ): OcrResult {
         val image = InputImage.fromBitmap(bitmap, 0)
         val bw = bitmap.width.coerceAtLeast(1).toFloat()
         val bh = bitmap.height.coerceAtLeast(1).toFloat()
-        recognizer.process(image)
-            .addOnSuccessListener { visionText ->
-                val blocks = mutableListOf<TextBlock>()
-                visionText.textBlocks.forEach { block ->
-                    val rect = block.boundingBox
-                    blocks += TextBlock(
-                        text = block.text,
-                        confidence = 1f,
-                        boundingBox = rect?.let {
-                            BoundingBox(
-                                left = it.left,
-                                top = it.top,
-                                right = it.right,
-                                bottom = it.bottom,
-                                normLeft = (it.left / bw).coerceIn(0f, 1f),
-                                normTop = (it.top / bh).coerceIn(0f, 1f),
-                                normRight = (it.right / bw).coerceIn(0f, 1f),
-                                normBottom = (it.bottom / bh).coerceIn(0f, 1f)
-                            )
-                        }
+        val visionText = recognizer.process(image).await()
+        val blocks = visionText.textBlocks.map { block ->
+            val rect = block.boundingBox
+            TextBlock(
+                text = block.text,
+                confidence = 1f,
+                boundingBox = rect?.let {
+                    BoundingBox(
+                        left = it.left,
+                        top = it.top,
+                        right = it.right,
+                        bottom = it.bottom,
+                        normLeft = (it.left / bw).coerceIn(0f, 1f),
+                        normTop = (it.top / bh).coerceIn(0f, 1f),
+                        normRight = (it.right / bw).coerceIn(0f, 1f),
+                        normBottom = (it.bottom / bh).coerceIn(0f, 1f)
                     )
                 }
-                cont.resume(
-                    OcrResult(
-                        text = visionText.text,
-                        language = language,
-                        blocks = blocks
-                    )
-                )
-            }
-            .addOnFailureListener { e -> cont.resumeWithException(e) }
+            )
+        }
+        return OcrResult(
+            text = visionText.text,
+            language = language,
+            blocks = blocks
+        )
     }
 }

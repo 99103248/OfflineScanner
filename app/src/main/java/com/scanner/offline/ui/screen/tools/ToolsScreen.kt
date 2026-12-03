@@ -2,6 +2,7 @@ package com.scanner.offline.ui.screen.tools
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +62,9 @@ import com.scanner.offline.domain.usecase.SaveBurstPagesUseCase
 import com.scanner.offline.util.Time
 import com.scanner.offline.util.UriUtils
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
@@ -105,71 +108,87 @@ fun ToolsScreen(
     var busy by remember { mutableStateOf(false) }
 
     val pickImage = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         val editMode = pendingEditMode
         pendingEditMode = null
         if (uri == null) return@rememberLauncherForActivityResult
-        val path = UriUtils.copyUriToCache(context, uri) ?: uri.toString()
-        if (editMode != null) {
-            onPickImageForEdit(path, editMode)
-        } else {
-            onPickImageForOcr(path)
+        scope.launch {
+            busy = true
+            val path = withContext(Dispatchers.IO) {
+                UriUtils.copyUriToCache(context, uri) ?: uri.toString()
+            }
+            busy = false
+            if (editMode != null) {
+                onPickImageForEdit(path, editMode)
+            } else {
+                onPickImageForOcr(path)
+            }
         }
     }
 
     val pickImagesForExport = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris: List<Uri> ->
         val targetExt = pendingExportFormat
         pendingExportFormat = null
         if (uris.isEmpty() || targetExt.isNullOrBlank()) return@rememberLauncherForActivityResult
-        val paths = uris.mapNotNull { UriUtils.copyUriToCache(context, it) }
-        if (paths.isEmpty()) return@rememberLauncherForActivityResult
-        busy = true
-        viewModel.buildDocumentFromImages(
-            paths = paths,
-            prefix = "工具导入",
-            onDone = { docId ->
-                busy = false
-                onQuickExport(docId, targetExt)
-            },
-            onError = { err ->
-                busy = false
-                scope.launch { snackbar.showSnackbar(err) }
+        scope.launch {
+            busy = true
+            val paths = withContext(Dispatchers.IO) {
+                uris.mapNotNull { UriUtils.copyUriToCache(context, it) }
             }
-        )
+            if (paths.isEmpty()) {
+                busy = false
+                return@launch
+            }
+            viewModel.buildDocumentFromImages(
+                paths = paths,
+                prefix = "工具导入",
+                onDone = { docId ->
+                    busy = false
+                    onQuickExport(docId, targetExt)
+                },
+                onError = { err ->
+                    busy = false
+                    scope.launch { snackbar.showSnackbar(err) }
+                }
+            )
+        }
     }
 
+    val imageOnlyRequest = remember {
+        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+    }
     val tools = listOf(
         Tool(Icons.Outlined.CameraAlt, R.string.tool_scan, R.string.tool_scan_desc, onScanClick),
         Tool(Icons.Outlined.TextFields, R.string.tool_ocr, R.string.tool_ocr_desc) {
             pendingEditMode = null
-            pickImage.launch("image/*")
+            pickImage.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.Crop, R.string.tool_crop, R.string.tool_crop_desc) {
             pendingEditMode = "crop"
-            pickImage.launch("image/*")
+            pickImage.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.Flip, R.string.tool_flip, R.string.tool_flip_desc) {
             pendingEditMode = "flip"
-            pickImage.launch("image/*")
+            pickImage.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.VisibilityOff, R.string.tool_redact, R.string.tool_redact_desc) {
             pendingEditMode = "redact"
-            pickImage.launch("image/*")
+            pickImage.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.PictureAsPdf, R.string.tool_to_pdf, R.string.tool_to_pdf_desc) {
             pendingExportFormat = "pdf"
-            pickImagesForExport.launch("image/*")
+            pickImagesForExport.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.Description, R.string.tool_to_word, R.string.tool_to_word_desc) {
             pendingExportFormat = "docx"
-            pickImagesForExport.launch("image/*")
+            pickImagesForExport.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.GridOn, R.string.tool_to_excel, R.string.tool_to_excel_desc) {
             pendingExportFormat = "xlsx"
-            pickImagesForExport.launch("image/*")
+            pickImagesForExport.launch(imageOnlyRequest)
         },
         Tool(Icons.Outlined.Image, R.string.tool_format, R.string.tool_format_desc, onFormatConvertClick),
         Tool(Icons.Outlined.GridOn, R.string.tool_batch, R.string.tool_batch_desc, onBatchClick),

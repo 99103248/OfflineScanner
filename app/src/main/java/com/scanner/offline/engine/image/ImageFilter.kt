@@ -92,41 +92,50 @@ class ImageFilter {
 
     private fun blackWhiteOpenCv(source: Bitmap): Bitmap {
         check(OpenCvLoader.ensureLoaded()) { "OpenCV 未加载" }
-        val src = Mat()
-        Utils.bitmapToMat(source, src)
+        val mats = mutableListOf<Mat>()
+        fun track(m: Mat): Mat = m.also { mats += it }
+        try {
+            val src = track(Mat())
+            Utils.bitmapToMat(source, src)
 
-        val gray = Mat()
-        Imgproc.cvtColor(src, gray, Imgproc.COLOR_RGBA2GRAY)
+            val gray = track(Mat())
+            Imgproc.cvtColor(src, gray, Imgproc.COLOR_RGBA2GRAY)
+            src.release()
 
-        val blurred = Mat()
-        Imgproc.GaussianBlur(gray, blurred, Size(3.0, 3.0), 0.0)
+            val blurred = track(Mat())
+            Imgproc.GaussianBlur(gray, blurred, Size(3.0, 3.0), 0.0)
+            gray.release()
 
-        var blockSize = (minOf(source.width, source.height) / 24).coerceAtLeast(21)
-        if (blockSize % 2 == 0) blockSize += 1
+            var blockSize = (minOf(source.width, source.height) / 24).coerceAtLeast(21)
+            if (blockSize % 2 == 0) blockSize += 1
 
-        val adaptive = Mat()
-        Imgproc.adaptiveThreshold(
-            blurred,
-            adaptive,
-            255.0,
-            Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
-            Imgproc.THRESH_BINARY,
-            blockSize,
-            11.0
-        )
+            val adaptive = track(Mat())
+            Imgproc.adaptiveThreshold(
+                blurred,
+                adaptive,
+                255.0,
+                Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
+                Imgproc.THRESH_BINARY,
+                blockSize,
+                11.0
+            )
 
-        // 将自适应二值结果与原灰度按 82:18 混合，使文字边缘平滑不刺眼
-        val blended = Mat()
-        Core.addWeighted(adaptive, 0.82, blurred, 0.18, 0.0, blended)
+            // 将自适应二值结果与原灰度按 82:18 混合，使文字边缘平滑不刺眼
+            val blended = track(Mat())
+            Core.addWeighted(adaptive, 0.82, blurred, 0.18, 0.0, blended)
+            adaptive.release()
+            blurred.release()
 
-        val rgba = Mat()
-        Imgproc.cvtColor(blended, rgba, Imgproc.COLOR_GRAY2RGBA)
+            val rgba = track(Mat())
+            Imgproc.cvtColor(blended, rgba, Imgproc.COLOR_GRAY2RGBA)
+            blended.release()
 
-        val bmp = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        Utils.matToBitmap(rgba, bmp)
-
-        listOf(src, gray, blurred, adaptive, blended, rgba).forEach { it.release() }
-        return bmp
+            val bmp = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(rgba, bmp)
+            return bmp
+        } finally {
+            mats.forEach { it.release() }
+        }
     }
 
     // ---------- 去阴影：OpenCV HSV 亮度通道背景归一化（保留彩色） ----------
@@ -150,76 +159,87 @@ class ImageFilter {
         check(OpenCvLoader.ensureLoaded()) { "OpenCV 未加载" }
         val w = source.width
         val h = source.height
+        val mats = mutableListOf<Mat>()
+        fun track(m: Mat): Mat = m.also { mats += it }
 
-        val src = Mat()
-        Utils.bitmapToMat(source, src)
+        try {
+            val src = track(Mat())
+            Utils.bitmapToMat(source, src)
 
-        val rgb = Mat()
-        Imgproc.cvtColor(src, rgb, Imgproc.COLOR_RGBA2RGB)
+            val rgb = track(Mat())
+            Imgproc.cvtColor(src, rgb, Imgproc.COLOR_RGBA2RGB)
+            src.release()
 
-        val hsv = Mat()
-        Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+            val hsv = track(Mat())
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+            rgb.release()
 
-        val channels = ArrayList<Mat>(3)
-        Core.split(hsv, channels)
-        val chH = channels[0]
-        val chS = channels[1]
-        val chV = channels[2]
+            val channels = ArrayList<Mat>(3)
+            Core.split(hsv, channels)
+            mats.addAll(channels)
+            hsv.release()
+            val chH = channels[0]
+            val chS = channels[1]
+            val chV = channels[2]
 
-        // 下采样 4 倍做形态学闭运算 + 高斯模糊，速度比全图大核 medianBlur 快约 10 倍
-        val smallW = (w / 4).coerceAtLeast(16)
-        val smallH = (h / 4).coerceAtLeast(16)
-        val vSmall = Mat()
-        Imgproc.resize(chV, vSmall, Size(smallW.toDouble(), smallH.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            // 下采样 4 倍做形态学闭运算 + 高斯模糊，速度比全图大核 medianBlur 快约 10 倍
+            val smallW = (w / 4).coerceAtLeast(16)
+            val smallH = (h / 4).coerceAtLeast(16)
+            val vSmall = track(Mat())
+            Imgproc.resize(chV, vSmall, Size(smallW.toDouble(), smallH.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
 
-        var ksize = (minOf(smallW, smallH) / 6).coerceAtLeast(11)
-        if (ksize % 2 == 0) ksize += 1
-        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(ksize.toDouble(), ksize.toDouble()))
-        val closedSmall = Mat()
-        Imgproc.morphologyEx(vSmall, closedSmall, Imgproc.MORPH_CLOSE, kernel)
+            var ksize = (minOf(smallW, smallH) / 6).coerceAtLeast(11)
+            if (ksize % 2 == 0) ksize += 1
+            val kernel = track(Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(ksize.toDouble(), ksize.toDouble())))
+            val closedSmall = track(Mat())
+            Imgproc.morphologyEx(vSmall, closedSmall, Imgproc.MORPH_CLOSE, kernel)
+            vSmall.release()
+            kernel.release()
 
-        var blurSize = (ksize / 2).coerceAtLeast(5)
-        if (blurSize % 2 == 0) blurSize += 1
-        Imgproc.GaussianBlur(closedSmall, closedSmall, Size(blurSize.toDouble(), blurSize.toDouble()), 0.0)
+            var blurSize = (ksize / 2).coerceAtLeast(5)
+            if (blurSize % 2 == 0) blurSize += 1
+            Imgproc.GaussianBlur(closedSmall, closedSmall, Size(blurSize.toDouble(), blurSize.toDouble()), 0.0)
 
-        val bg = Mat()
-        Imgproc.resize(closedSmall, bg, Size(w.toDouble(), h.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+            val bg = track(Mat())
+            Imgproc.resize(closedSmall, bg, Size(w.toDouble(), h.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+            closedSmall.release()
 
-        // V_norm = (V / bg) * 255
-        val vFloat = Mat()
-        val bgFloat = Mat()
-        chV.convertTo(vFloat, CvType.CV_32F)
-        bg.convertTo(bgFloat, CvType.CV_32F)
-        // 避免除以 0
-        Core.max(bgFloat, org.opencv.core.Scalar(1.0), bgFloat)
+            // 直接在 CV_8U 上做 V_norm = (V / max(bg, 1)) * 255，省去 3 个全分辨率 CV_32F 浮点 Mat（节省 ~60% 峰值内存）
+            Core.max(bg, org.opencv.core.Scalar(1.0), bg)
+            val ratio = track(Mat())
+            Core.divide(chV, bg, ratio, 255.0)
+            chV.release()
+            bg.release()
 
-        val ratio = Mat()
-        Core.divide(vFloat, bgFloat, ratio, 255.0)
-        val vOut = Mat()
-        ratio.convertTo(vOut, CvType.CV_8U, 1.12, -12.0)
+            val vOut = track(Mat())
+            ratio.convertTo(vOut, CvType.CV_8U, 1.12, -12.0)
+            ratio.release()
 
-        // 轻微压低纸面环境光的低饱和度色偏，同时保留印章/彩字的高饱和度
-        val sOut = Mat()
-        chS.convertTo(sOut, CvType.CV_8U, 1.05, -8.0)
+            // 轻微压低纸面环境光的低饱和度色偏，同时保留印章/彩字的高饱和度
+            val sOut = track(Mat())
+            chS.convertTo(sOut, CvType.CV_8U, 1.05, -8.0)
+            chS.release()
 
-        val mergedHsv = Mat()
-        Core.merge(listOf(chH, sOut, vOut), mergedHsv)
+            val mergedHsv = track(Mat())
+            Core.merge(listOf(chH, sOut, vOut), mergedHsv)
+            chH.release()
+            sOut.release()
+            vOut.release()
 
-        val outRgb = Mat()
-        Imgproc.cvtColor(mergedHsv, outRgb, Imgproc.COLOR_HSV2RGB)
-        val outRgba = Mat()
-        Imgproc.cvtColor(outRgb, outRgba, Imgproc.COLOR_RGB2RGBA)
+            val outRgb = track(Mat())
+            Imgproc.cvtColor(mergedHsv, outRgb, Imgproc.COLOR_HSV2RGB)
+            mergedHsv.release()
 
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        Utils.matToBitmap(outRgba, bmp)
+            val outRgba = track(Mat())
+            Imgproc.cvtColor(outRgb, outRgba, Imgproc.COLOR_RGB2RGBA)
+            outRgb.release()
 
-        listOf(
-            src, rgb, hsv, chH, chS, chV,
-            vSmall, kernel, closedSmall, bg,
-            vFloat, bgFloat, ratio, vOut, sOut,
-            mergedHsv, outRgb, outRgba
-        ).forEach { it.release() }
-        return bmp
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(outRgba, bmp)
+            return bmp
+        } finally {
+            mats.forEach { it.release() }
+        }
     }
 
     // ---------- 去蓝红手写笔迹（试卷/批注还原） ----------
@@ -241,50 +261,64 @@ class ImageFilter {
         check(OpenCvLoader.ensureLoaded()) { "OpenCV 未加载" }
         val w = source.width
         val h = source.height
-        val src = Mat()
-        Utils.bitmapToMat(source, src)
+        val mats = mutableListOf<Mat>()
+        fun track(m: Mat): Mat = m.also { mats += it }
 
-        val rgb = Mat()
-        Imgproc.cvtColor(src, rgb, Imgproc.COLOR_RGBA2RGB)
-        val hsv = Mat()
-        Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+        try {
+            val src = track(Mat())
+            Utils.bitmapToMat(source, src)
 
-        // OpenCV HSV 范围：H in [0,179], S in [0,255], V in [0,255]
-        // 蓝色笔迹（蓝圆珠笔/中性笔）：H 90..138, S >= 45, V >= 40
-        val blueMask = Mat()
-        Core.inRange(hsv, org.opencv.core.Scalar(90.0, 45.0, 40.0), org.opencv.core.Scalar(138.0, 255.0, 255.0), blueMask)
-        // 红色笔迹（红笔批改）：H 0..14 或 162..179, S >= 45, V >= 40
-        val redMask1 = Mat()
-        val redMask2 = Mat()
-        Core.inRange(hsv, org.opencv.core.Scalar(0.0, 45.0, 40.0), org.opencv.core.Scalar(14.0, 255.0, 255.0), redMask1)
-        Core.inRange(hsv, org.opencv.core.Scalar(162.0, 45.0, 40.0), org.opencv.core.Scalar(179.0, 255.0, 255.0), redMask2)
+            val rgb = track(Mat())
+            Imgproc.cvtColor(src, rgb, Imgproc.COLOR_RGBA2RGB)
+            src.release()
 
-        val inkMask = Mat()
-        Core.bitwise_or(blueMask, redMask1, inkMask)
-        Core.bitwise_or(inkMask, redMask2, inkMask)
+            val hsv = track(Mat())
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
 
-        // 适度膨胀 1px 消除笔迹边缘残留彩晕
-        val dilateKernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
-        Imgproc.dilate(inkMask, inkMask, dilateKernel)
+            // OpenCV HSV 范围：H in [0,179], S in [0,255], V in [0,255]
+            // 蓝色笔迹（蓝圆珠笔/中性笔）：H 90..138, S >= 45, V >= 40
+            val blueMask = track(Mat())
+            Core.inRange(hsv, org.opencv.core.Scalar(90.0, 45.0, 40.0), org.opencv.core.Scalar(138.0, 255.0, 255.0), blueMask)
+            // 红色笔迹（红笔批改）：H 0..14 或 162..179, S >= 45, V >= 40
+            val redMask1 = track(Mat())
+            val redMask2 = track(Mat())
+            Core.inRange(hsv, org.opencv.core.Scalar(0.0, 45.0, 40.0), org.opencv.core.Scalar(14.0, 255.0, 255.0), redMask1)
+            Core.inRange(hsv, org.opencv.core.Scalar(162.0, 45.0, 40.0), org.opencv.core.Scalar(179.0, 255.0, 255.0), redMask2)
+            hsv.release()
 
-        // 转为灰度并提亮背景，然后把蓝/红笔迹掩码区域涂白还原空白纸面
-        val gray = Mat()
-        Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
-        val enhancedGray = Mat()
-        gray.convertTo(enhancedGray, CvType.CV_8U, 1.15, 12.0)
-        enhancedGray.setTo(org.opencv.core.Scalar(252.0), inkMask)
+            val inkMask = track(Mat())
+            Core.bitwise_or(blueMask, redMask1, inkMask)
+            Core.bitwise_or(inkMask, redMask2, inkMask)
+            blueMask.release()
+            redMask1.release()
+            redMask2.release()
 
-        val outRgba = Mat()
-        Imgproc.cvtColor(enhancedGray, outRgba, Imgproc.COLOR_GRAY2RGBA)
+            // 适度膨胀 1px 消除笔迹边缘残留彩晕
+            val dilateKernel = track(Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0)))
+            Imgproc.dilate(inkMask, inkMask, dilateKernel)
+            dilateKernel.release()
 
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        Utils.matToBitmap(outRgba, bmp)
+            // 转为灰度并提亮背景，然后把蓝/红笔迹掩码区域涂白还原空白纸面
+            val gray = track(Mat())
+            Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
+            rgb.release()
 
-        listOf(
-            src, rgb, hsv, blueMask, redMask1, redMask2,
-            inkMask, dilateKernel, gray, enhancedGray, outRgba
-        ).forEach { it.release() }
-        return bmp
+            val enhancedGray = track(Mat())
+            gray.convertTo(enhancedGray, CvType.CV_8U, 1.15, 12.0)
+            gray.release()
+            enhancedGray.setTo(org.opencv.core.Scalar(252.0), inkMask)
+            inkMask.release()
+
+            val outRgba = track(Mat())
+            Imgproc.cvtColor(enhancedGray, outRgba, Imgproc.COLOR_GRAY2RGBA)
+            enhancedGray.release()
+
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(outRgba, bmp)
+            return bmp
+        } finally {
+            mats.forEach { it.release() }
+        }
     }
 
     private fun removeHandwritingFallback(source: Bitmap): Bitmap {

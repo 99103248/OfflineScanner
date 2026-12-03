@@ -7,8 +7,8 @@ import androidx.documentfile.provider.DocumentFile
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -56,7 +56,7 @@ class StorageManager @Inject constructor(
         File(documentDir(docId), "${pageIndex}_${uniqueToken()}_thumb.jpg")
 
     fun newCacheImage(prefix: String = "img"): File {
-        val ts = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val ts = CACHE_TS_FMT.format(LocalDateTime.now())
         return File(cacheRoot, "${prefix}_${ts}_${uniqueToken()}.jpg")
     }
 
@@ -88,12 +88,21 @@ class StorageManager @Inject constructor(
         return count
     }
 
-    /** 一键清理所有临时缓存文件，返回清理的文件数量。 */
+    /** 一键清理所有临时缓存文件（含 tmp、Coil 图片磁盘缓存及残留 restore_* 目录），返回清理的文件数量。 */
     fun clearAllCache(): Int {
         var count = 0
-        runCatching {
-            cacheRoot.walkBottomUp().forEach { f ->
-                if (f != cacheRoot) {
+        val dirsToClear = mutableListOf(cacheRoot, File(context.cacheDir, "image_cache"))
+        context.cacheDir.listFiles()?.forEach { f ->
+            if (f.isDirectory && f.name.startsWith("restore_")) {
+                dirsToClear += f
+            }
+        }
+        dirsToClear.forEach { dir ->
+            if (!dir.exists()) return@forEach
+            val keepRoot = dir == cacheRoot
+            runCatching {
+                dir.walkBottomUp().forEach { f ->
+                    if (keepRoot && f == dir) return@forEach
                     val wasFile = f.isFile
                     if (f.delete() && wasFile) {
                         count++
@@ -106,7 +115,15 @@ class StorageManager @Inject constructor(
 
     fun calculateDocumentsBytes(): Long = directorySize(documentsRoot)
 
-    fun calculateCacheBytes(): Long = directorySize(cacheRoot)
+    fun calculateCacheBytes(): Long {
+        var total = directorySize(cacheRoot) + directorySize(File(context.cacheDir, "image_cache"))
+        context.cacheDir.listFiles()?.forEach { f ->
+            if (f.isDirectory && f.name.startsWith("restore_")) {
+                total += directorySize(f)
+            }
+        }
+        return total
+    }
 
     private fun directorySize(dir: File): Long {
         if (!dir.exists()) return 0L
@@ -148,11 +165,14 @@ class StorageManager @Inject constructor(
         if (customUri != null) {
             val tree = runCatching { DocumentFile.fromTreeUri(context, customUri) }.getOrNull()
             if (tree != null && tree.canWrite()) {
-                // SAF 的 createFile 在某些 provider 上会覆盖同名文件，
-                // 这里先探测并追加 _2 / _3，保证不覆盖历史导出。
+                // 一次性列举目录已有文件名到内存 HashSet，避免循环调用 tree.findFile() 触发 O(N*K) 次 SAF IPC
+                val existingNames = runCatching {
+                    tree.listFiles().mapNotNull { it.name?.lowercase(Locale.ROOT) }.toHashSet()
+                }.getOrElse { emptySet() }
                 var candidate = safeName
                 var index = 2
-                while (tree.findFile("$candidate.$extension") != null) {
+                val extLower = extension.lowercase(Locale.ROOT)
+                while ("${candidate.lowercase(Locale.ROOT)}.$extLower" in existingNames) {
                     candidate = "${safeName}_$index"
                     index++
                 }
@@ -195,5 +215,9 @@ class StorageManager @Inject constructor(
 
     private fun sanitize(name: String): String =
         name.ifBlank { "export" }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+
+    private companion object {
+        val CACHE_TS_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS", Locale.US)
+    }
 }
 
